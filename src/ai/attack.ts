@@ -163,7 +163,11 @@ export function followers(ctx: Ctx): Power[] {
   const i = TURN_ORDER.indexOf(ctx.me);
   for (let k = 1; k < TURN_ORDER.length; k++) {
     const p = TURN_ORDER[(i + k) % TURN_ORDER.length];
-    if (!ctx.friends.includes(p)) break;
+    // A beaten enemy (no territory left) takes no turn and does not break the chain.
+    if (!ctx.friends.includes(p)) {
+      if (!ctx.enemies.includes(p)) continue;
+      break;
+    }
     out.push(p);
   }
   return out;
@@ -183,6 +187,7 @@ export function allyFollowUp(ctx: Ctx, target: string): Unit[] {
     for (const u of mine) {
       if (isLandType(u.t) && u.t !== 'aa' && !isSea(getMap(), u.loc) && landDist(s, u.loc, target) === 1) out.push(u);
       else if (u.t === 'fighter' && airDist(u.loc, target) <= 4) out.push(u);
+      else if (u.t === 'bomber' && airDist(u.loc, target) <= 3) out.push(u);
     }
     if (!coast.size) continue;
     // Sealift: each transport within two zones of the target's coast lands its cargo or two waiting troops.
@@ -228,9 +233,9 @@ function scorePlan(ctx: Ctx, target: string, kind: 'land' | 'sea', o: Odds, atta
     const keepFactor = 0.3 + 0.7 * counter.hold;
     if ((globalThis as { AIDEBUG?: number }).AIDEBUG === 2)
       console.log(`    ${target} value ${value.toFixed(1)} counter net ${counter.net.toFixed(1)} hold ${counter.hold.toFixed(2)} cap ${o.capture.toFixed(2)} dL ${o.defenderLoss.toFixed(1)} aL ${o.attackerLoss.toFixed(1)} n=${attackers.length}`);
-    return o.capture * (value * keepFactor - counter.net * 0.5) + o.defenderLoss * 1.1 - o.attackerLoss;
+    return o.capture * (value * keepFactor - counter.net * 0.5) + o.defenderLoss * 1.1 * ctx.attrition - o.attackerLoss;
   }
-  const fleetValue = o.defenderLoss * ctx.doc.fleetHunting;
+  const fleetValue = o.defenderLoss * ctx.doc.fleetHunting * ctx.attrition;
   let risk = 0;
   if (ctx.skill.counterAttacks) {
     const surv = expectedSurvivors(o, isSeaType);
@@ -473,6 +478,7 @@ function landAttacks(ctx: Ctx, reserved: Set<number>) {
       }
       if ((globalThis as { AIDEBUG?: boolean }).AIDEBUG)
         console.log(`  [${ctx.me}] ${t}: ${plan ? `score ${plan.score.toFixed(1)} cap ${plan.odds.capture.toFixed(2)} aL ${plan.odds.attackerLoss.toFixed(1)} dL ${plan.odds.defenderLoss.toFixed(1)} n=${plan.units.length}+${plan.lifts.length}` : 'no plan'} (cands ${units.length}, lifts ${lifts.length})`);
+      if (!plan && t === ctx.endgame) plan = jointAssault(ctx, t, units, lifts, bombard);
       if (plan && plan.score > 0.5 && (!best || plan.score > best.score)) best = plan;
     }
     if (!best) break;
@@ -491,6 +497,28 @@ function garrisonsStillHold(ctx: Ctx, leaving: Unit[], reserved: Set<number>): b
     if (holdChance(ctx, loc, left).hold < (keys.get(loc) ?? 0) * 0.6) return false;
   }
   return true;
+}
+
+/**
+ * Endgame joint assault: we strike the last enemy capital with everything, even at poor odds of
+ * our own, when the ally who moves right after us can then finish the job before the enemy moves.
+ */
+function jointAssault(ctx: Ctx, target: string, units: Unit[], lifts: Lift[], bombard: UnitType[]): Plan | null {
+  if (!followers(ctx).length || ctx.skill.alliance !== 'full') return null;
+  const s = ctx.state;
+  const defenders = enemiesAt(s, target, ctx.me).filter((u) => u.on === undefined && u.t !== 'factory');
+  if (!defenders.length) return null;
+  const dp = defenderPower(s, target, defenders);
+  const force = [...units, ...lifts.flatMap((l) => l.cargo)];
+  if (!force.length) return null;
+  const bomb = lifts.length ? bombard.slice(0, lifts.reduce((n, l) => n + l.cargo.length, 0)) : [];
+  const ours = odds(ctx, 'land', force, defenders, ctx.me, dp, bomb);
+  const follow = allyFollowUp(ctx, target);
+  const together = odds(ctx, 'land', [...force, ...follow], defenders, ctx.me, dp, bomb);
+  // Worth it only if together we very likely take it, and our blow is a real part of that.
+  if (together.capture < 0.7 || ours.defenderLoss < defenders.length * 0.3) return null;
+  ctx.notes.push(`Opening the joint assault on ${getMap().locations[target].name} for our allies to finish`);
+  return { target, kind: 'land', units, lifts, bombard: bomb, odds: ours, score: territoryValue(ctx, target) * together.capture };
 }
 
 function bombardersAt(ctx: Ctx, lifts: Lift[]): UnitType[] {
@@ -598,6 +626,8 @@ export function retreatPolicy(ctx: Ctx, loc: string) {
     const o = odds(ctx, kind, [...r.attackers], [...r.defenders], ctx.me, dp);
     const success = kind === 'land' ? o.capture : o.win;
     const ev = success * value + o.defenderLoss - o.attackerLoss;
+    // A joint assault on the last enemy capital fights to the end: every defender we kill helps the ally after us.
+    if (loc === ctx.endgame && followers(ctx).length && ctx.skill.alliance === 'full') return false;
     return success < 0.35 && ev < 0;
   };
 }

@@ -15,6 +15,7 @@ import { blockingShips, capitalOf, type Unit } from '../engine/state';
 import { strandedAircraft } from '../engine/turn';
 import { UNITS } from '../engine/units';
 import {
+  airDist,
   holdChance,
   invalidate,
   isAirType,
@@ -96,7 +97,11 @@ function fleetObjectives(ctx: Ctx, g: Geo): { zone: string; w: number }[] {
   }
   // Clear the way to an enemy capital we can invade by sea.
   const lastCapital = ctx.enemies.filter((e) => hostile(s.owner[capitalOf(e)], ctx.me)).length === 1;
-  for (const z of assaultZones(ctx)) out.push({ zone: z, w: lastCapital ? 30 : 12 });
+  const assault = assaultZones(ctx);
+  for (const z of assault) out.push({ zone: z, w: ctx.endgame ? 90 : lastCapital ? 30 : 12 });
+  // Endgame: gather every warship at one rally point near the last capital until strong enough to strike.
+  const rally = ctx.endgame && !assault.length ? rallyZone(ctx) : undefined;
+  if (rally) out.push({ zone: rally, w: 80 });
   // Break an enemy blockade of our own or an ally's capital: worth rallying fleets from far away.
   for (const p of [ctx.me, ...ctx.friends]) {
     const cap = capitalOf(p);
@@ -266,8 +271,38 @@ function bestDropZones(ctx: Ctx, g: Geo): Set<string> {
     .sort((a, b) => b.v - a.v)
     .slice(0, 2);
   const out = new Set(drops.flatMap((d) => d.t.seas));
-  for (const z of assaultZones(ctx)) out.add(z);
+  const assault = assaultZones(ctx);
+  for (const z of assault) out.add(z);
+  // Endgame: loaded transports wait with the fleet at the rally point.
+  if (ctx.endgame && !assault.length) {
+    const r = rallyZone(ctx);
+    if (r) return new Set([r]);
+  }
   return out;
+}
+
+/**
+ * Endgame rally point: a sea zone two or three steps from the last enemy capital's coast,
+ * as far as possible from the enemy fleet and as close as possible to our ships.
+ */
+export function rallyZone(ctx: Ctx): string | undefined {
+  if (!ctx.endgame) return undefined;
+  const s = ctx.state;
+  const map = getMap();
+  const coast = (map.locations[ctx.endgame] as { seas?: string[] }).seas ?? [];
+  if (!coast.length) return undefined;
+  const ours = Object.values(s.units).filter((u) => allied(u.owner, ctx.me) && isWarship(u.t) && u.t !== 'transport' && isSea(map, u.loc));
+  const enemyFleet = Object.values(s.units).filter((u) => hostile(u.owner, ctx.me) && isWarship(u.t));
+  let best: { z: string; v: number } | undefined;
+  for (const z of map.seas) {
+    const d = Math.min(...coast.map((c) => seaDist(z.id, c)));
+    if (d < 2 || d > 3) continue;
+    const danger = listValue(enemyFleet.filter((u) => seaDist(u.loc, z.id) <= 1));
+    const gather = ours.reduce((n, u) => n + Math.min(8, seaDist(u.loc, z.id)) * UNITS[u.t].cost, 0) / Math.max(1, listValue(ours));
+    const v = -danger * 0.5 - gather * 6 - d;
+    if (!best || v > best.v) best = { z: z.id, v };
+  }
+  return best?.z;
 }
 
 /**
@@ -415,6 +450,14 @@ function pickupZones(ctx: Ctx, g: Geo): Map<string, number> {
   for (const t of getMap().territories) {
     if (s.factory[t.id] && s.owner[t.id] === ctx.me && shippable(ctx, g, t.id))
       for (const z of t.seas) out.set(z, (out.get(z) ?? 0) + 3);
+  }
+  // Endgame: troops near the last enemy capital matter; those on the far side of the world hardly.
+  if (ctx.endgame) {
+    const coast = (getMap().locations[ctx.endgame] as { seas?: string[] }).seas ?? [];
+    for (const [z, w] of out) {
+      const d = Math.min(...coast.map((c) => seaDist(z, c)));
+      out.set(z, d <= 6 ? w * 3 : w * 0.2);
+    }
   }
   return out;
 }
@@ -629,6 +672,8 @@ function airSpot(ctx: Ctx, g: Geo, loc: string, u: Unit, keys: Map<string, numbe
     const sf = g.front.get(loc) ?? 9;
     v -= Math.min(f, sf) * 1.2;
     v -= goalPull(ctx, g, loc) * 0.3;
+    // Endgame: base within striking range of the last enemy capital (there and back).
+    if (ctx.endgame) v -= Math.max(0, airDist(loc, ctx.endgame) - (u.t === 'bomber' ? 3 : 2)) * 3;
   }
   if (u.loc === loc) v += 1;
   return v;

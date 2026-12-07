@@ -1,4 +1,4 @@
-import { getMap, type Territory } from '../engine/map/graph';
+import { getMap, isSea, type Territory } from '../engine/map/graph';
 import { hostile } from '../engine/powers';
 import { blockingShips, capitalOf, income } from '../engine/state';
 import { placementSites, placeUnit, setPurchase, unitCost, type Purchase } from '../engine/turn';
@@ -31,6 +31,8 @@ interface Budget {
   intent: { t: UnitType; site: string }[];
   /** Money set aside for transports (and an escort) this turn. */
   liftReserve?: number;
+  /** Factory slots kept from troops because the troops there could not sail; free for ships. */
+  parked?: Map<string, number>;
 }
 
 function add(ctx: Ctx, b: Budget, t: UnitType, site?: string): boolean {
@@ -93,6 +95,7 @@ export function purchase(ctx: Ctx) {
   navalBuys(ctx, b, g);
   airBuys(ctx, b);
   landBuys(ctx, b, g);
+  endgameLift(ctx, b, g);
   const err = setPurchase(s, b.buy);
   if (err) setPurchase(s, {});
 }
@@ -104,11 +107,17 @@ function liftWanted(ctx: Ctx): number {
   const s = ctx.state;
   if (!ctx.skill.navalPlanning || !AMPHIBIOUS[ctx.me]) return 0;
   const have = unitsOf(s, ctx.me).filter((u) => u.t === 'transport').length + (s.purchased.transport ?? 0);
-  return Math.max(0, Math.round(AMPHIBIOUS[ctx.me] + income(s, ctx.me) / 25) - have);
+  let want = Math.round(AMPHIBIOUS[ctx.me] + income(s, ctx.me) / 25);
+  // Endgame: enough lift to land an army bigger than the last capital's garrison.
+  if (ctx.endgame) {
+    const garrison = Object.values(s.units).filter((u) => u.loc === ctx.endgame && hostile(u.owner, ctx.me) && UNITS[u.t].domain === 'land').length;
+    want = Math.max(want, Math.min(16, Math.ceil((garrison * 1.3) / 2)));
+  }
+  return Math.max(0, want - have);
 }
 
 function liftReserve(ctx: Ctx, b: Budget): number {
-  const want = Math.min(2, liftWanted(ctx));
+  const want = Math.min(ctx.endgame ? 4 : 2, liftWanted(ctx));
   if (!want) return 0;
   return Math.min(Math.floor(b.cash * 0.45), want * unitCost(ctx.state, ctx.me, 'transport') + 8);
 }
@@ -259,6 +268,29 @@ function navalBuys(ctx: Ctx, b: Budget, g: Geo) {
       if (added.length) ctx.notes.push(`Building ${added.length} warships to contest the sea`);
     }
   }
+  // Endgame: out-build the fleet guarding the last enemy capital, from the yard nearest to it.
+  if (ctx.endgame && ctx.skill.navalPlanning && AMPHIBIOUS[ctx.me]) {
+    const coast = (getMap().locations[ctx.endgame] as Territory).seas ?? [];
+    if (coast.length) {
+      const near = (u: { loc: string }, r: number) => coast.some((z) => seaDist(u.loc, z) <= r);
+      const guard = Object.values(s.units).filter((u) => ctx.enemies.includes(u.owner) && isWarship(u.t) && near(u, 3));
+      const ours = warships.filter((u) => u.t !== 'transport' && near(u, 10));
+      const yardNear = [...yards].sort((x, y) => minTo(x.zone, new Set(coast)) - minTo(y.zone, new Set(coast)))[0];
+      const ourValue = () => ours.reduce((n, u) => n + UNITS[u.t].cost, 0);
+      const need = guard.reduce((n, u) => n + UNITS[u.t].cost, 0) * 1.6 + 10;
+      let spend = Math.floor(b.cash * 0.6);
+      let built = 0;
+      while (ourValue() < need && spend >= 8) {
+        const t: UnitType = spend >= 20 && built % 3 === 2 ? 'battleship' : spend >= 14 && built % 3 === 1 ? 'carrier' : 'destroyer';
+        if (!add(ctx, b, t, yardNear.site)) break;
+        spend -= unitCost(s, ctx.me, t);
+        budget = Math.max(0, budget - unitCost(s, ctx.me, t));
+        ours.push({ t, hp: UNITS[t].hp, loc: yardNear.zone } as never);
+        built++;
+      }
+      if (built) ctx.notes.push(`Building ${built} warships for the assault on ${getMap().locations[ctx.endgame].name}`);
+    }
+  }
   // Transports for powers that fight across water, from the yard nearest the war.
   yards.sort((x, y) => x.distToWar - y.distToWar || y.weight - x.weight);
   const yard = ctx.doc.europeFirst !== undefined ? yards.sort((x, y) => y.weight - x.weight)[0] : yards[0];
@@ -274,8 +306,14 @@ function navalBuys(ctx: Ctx, b: Budget, g: Geo) {
     if (busiest && count(busiest.zone) >= 6) yardFor = busiest;
     if (yardFor.hold < 0.5) budget = Math.max(budget, Math.floor(b.cash * 0.5));
   }
+  // Endgame: build lift at the safe yard nearest the last enemy capital.
+  if (ctx.endgame) {
+    const coast = new Set((getMap().locations[ctx.endgame] as Territory).seas ?? []);
+    const safe = yards.filter((y) => y.hold >= 0.5 && (b.slots.get(y.site) ?? 0) > 0);
+    if (safe.length && coast.size) yardFor = safe.sort((x, y) => minTo(x.zone, coast) - minTo(y.zone, coast))[0];
+  }
   let bought = 0;
-  const cap = stranded.length > 20 ? 3 : 2;
+  const cap = ctx.endgame ? 4 : stranded.length > 20 ? 3 : 2;
   // With an escort bought alongside, a contested yard can still launch transports.
   while (transports + bought < want && budget >= 7 && bought < cap && yardFor.hold >= 0.3) {
     if (!add(ctx, b, 'transport', yardFor.site)) break;
@@ -283,6 +321,32 @@ function navalBuys(ctx: Ctx, b: Budget, g: Geo) {
     bought++;
   }
   if (bought && budget >= 8 && (yardFor.ours.length < 2 || yardFor.hold < 0.6)) add(ctx, b, 'destroyer', yardFor.site);
+}
+
+/**
+ * Endgame: money left after everything else buys transports for troops waiting on coasts,
+ * at the safest yard nearest the last enemy capital, up to one per two waiting troops.
+ */
+function endgameLift(ctx: Ctx, b: Budget, g: Geo) {
+  const s = ctx.state;
+  if (!ctx.endgame || !ctx.skill.navalPlanning || !AMPHIBIOUS[ctx.me]) return;
+  const coast = new Set((getMap().locations[ctx.endgame] as Territory).seas ?? []);
+  if (!coast.size) return;
+  const mine = unitsOf(s, ctx.me);
+  const waiting = mine.filter((u) => isLandType(u.t) && u.t !== 'aa' && !isSea(getMap(), u.loc) && shippable(ctx, g, u.loc)).length;
+  let lift = mine.filter((u) => u.t === 'transport').length + (b.buy.transport ?? 0) + (s.purchased.transport ?? 0);
+  const enemyShips = Object.values(s.units).filter((u) => ctx.enemies.includes(u.owner) && isWarship(u.t) && u.t !== 'transport');
+  const yards = [...b.slots.keys()]
+    .map((site) => ({ site, zone: (getMap().locations[site] as Territory).seas.find((z) => !blockingShips(s, z, ctx.me).length) }))
+    .filter((y): y is { site: string; zone: string } => !!y.zone && !enemyShips.some((u) => seaDist(u.loc, y.zone!) <= 1))
+    .sort((x, y) => minTo(x.zone, coast) - minTo(y.zone, coast));
+  // Slots held back from troops (no point adding to an army that cannot sail) are free for ships.
+  for (const [site, n] of b.parked ?? []) b.slots.set(site, Math.max(b.slots.get(site) ?? 0, n));
+  let bought = 0;
+  for (const y of yards) {
+    while (lift * 2 < waiting && (b.slots.get(y.site) ?? 0) > 0 && add(ctx, b, 'transport', y.site)) (lift++, bought++);
+  }
+  if (bought) ctx.notes.push(`Building ${bought} more transports for the troops waiting to sail on ${getMap().locations[ctx.endgame].name}`);
 }
 
 function minTo(z: string, set: Set<string>): number {
@@ -323,10 +387,32 @@ function landBuys(ctx: Ctx, b: Budget, g: Geo) {
   const lift = (mine.filter((u) => u.t === 'transport').length + (b.buy.transport ?? 0)) * 2;
   const stranded = mine.filter((u) => isLandType(u.t) && u.t !== 'aa' && shippable(ctx, g, u.loc)).length;
   if (ctx.skill.navalPlanning && stranded > lift * 3 + 6) {
-    for (const [site] of b.slots) if ((g.landFront.get(site) ?? 9) >= 3) b.slots.set(site, 0);
+    b.parked = new Map();
+    for (const [site, n] of b.slots) if ((g.landFront.get(site) ?? 9) >= 3) (b.parked.set(site, n), b.slots.set(site, 0));
+    // Endgame: aircraft need no ships. Spend what troops cannot use on bombers and fighters
+    // at the parked factories nearest the last enemy capital.
+    if (ctx.endgame && (globalThis as { AIR_SURPLUS?: boolean }).AIR_SURPLUS !== false && !AMPHIBIOUS[ctx.me]) {
+      const near = [...b.parked.keys()].sort((x, y) => airDist(x, ctx.endgame!) - airDist(y, ctx.endgame!));
+      for (const site of near) {
+        while ((b.parked.get(site) ?? 0) > 0 && b.cash >= 10) {
+          const t: UnitType = (b.buy.bomber ?? 0) <= (b.buy.fighter ?? 0) * 2 && b.cash >= 12 ? 'bomber' : 'fighter';
+          b.slots.set(site, 1);
+          if (!add(ctx, b, t, site)) break;
+          b.parked.set(site, b.parked.get(site)! - 1);
+        }
+        b.slots.set(site, 0);
+      }
+    }
   }
   const sites = [...b.slots.entries()].filter(([, n]) => n > 0).map(([site]) => site);
   if (!sites.length) return;
+  // Far more money than factory slots for cheap troops: buy aircraft rather than hoard.
+  for (let guard = 0; guard < 30; guard++) {
+    const free = [...b.slots.values()].reduce((n, x) => n + Math.max(0, x), 0);
+    if (!ctx.endgame || (globalThis as { AIR_SURPLUS?: boolean }).AIR_SURPLUS === false || free <= 0 || b.cash / free < 9 || s.treasury[ctx.me] < income(s, ctx.me) * 1.5) break;
+    const t: UnitType = (b.buy.bomber ?? 0) <= (b.buy.fighter ?? 0) && b.cash >= 12 ? 'bomber' : 'fighter';
+    if (!add(ctx, b, t, frontSite(ctx, b))) break;
+  }
   const avgFront = sites.reduce((n, site) => n + Math.min(g.front.get(site) ?? 4, 4), 0) / sites.length;
   const counts: Partial<Record<UnitType, number>> = {};
   for (let guard = 0; guard < 100; guard++) {

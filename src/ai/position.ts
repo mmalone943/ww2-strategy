@@ -59,6 +59,19 @@ function goals(ctx: Ctx): { loc: string; w: number }[] {
     const o = s.owner[k];
     if (getMap().locations[k]?.kind === 'land' && hostile(o, ctx.me) && v >= 3) out.push({ loc: k, w: (v / 3) * theatre(o) });
   }
+  // A power that cannot reach any goal over land (say the last enemy capital is an island)
+  // and does not ship armies would otherwise stand still: aim at enemy land it can reach.
+  const bySea = ctx.skill.amphibious && (ctx.me === 'uk' || ctx.me === 'usa' || ctx.me === 'japan');
+  const cap = capitalOf(ctx.me);
+  const home = allied(s.owner[cap], ctx.me) ? cap : undefined;
+  if (!bySea && home && !out.some((g) => landDist(s, home, g.loc) < Infinity)) {
+    for (const t of getMap().territories) {
+      const o = s.owner[t.id];
+      if (o === 'neutral' || !hostile(o, ctx.me) || landDist(s, home, t.id) === Infinity) continue;
+      if (t.city) out.push({ loc: t.id, w: 2 });
+      else if (t.income >= 2) out.push({ loc: t.id, w: 0.7 });
+    }
+  }
   return out;
 }
 

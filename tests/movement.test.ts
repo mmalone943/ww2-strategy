@@ -225,6 +225,21 @@ describe('captures', () => {
     expect(s.owner.smolensk).toBe('ussr');
   });
 
+  it('a liberated capital returns to its owner, with no treasury changing hands', () => {
+    const s = scenario('germany');
+    captureTerritory(s, 'moscow', 'germany');
+    s.treasury.germany = 40;
+    s.treasury.uk = 10;
+    captureTerritory(s, 'moscow', 'uk');
+    expect(s.owner.moscow).toBe('ussr');
+    expect(s.treasury.uk).toBe(10);
+    expect(s.treasury.germany).toBe(40);
+    // With Moscow back, other liberated Soviet land returns too.
+    captureTerritory(s, 'smolensk', 'germany');
+    captureTerritory(s, 'smolensk', 'uk');
+    expect(s.owner.smolensk).toBe('ussr');
+  });
+
   it('taking a capital seizes its treasury', () => {
     const s = scenario('germany');
     s.treasury.ussr = 30;

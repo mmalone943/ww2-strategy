@@ -183,7 +183,7 @@ export const capitalOf = (p: Power) => getMap().territories.find((t) => t.capita
 
 /**
  * Transfer a territory. Liberated allied land returns to its original owner
- * if that owner still holds its capital. Capturing a capital takes its treasury.
+ * if that owner holds its capital; a liberated capital always returns. Capturing a capital takes its treasury.
  */
 export function captureTerritory(state: GameState, loc: string, by: Power) {
   const map = getMap();
@@ -192,12 +192,14 @@ export function captureTerritory(state: GameState, loc: string, by: Power) {
   const prev = state.owner[loc];
   let next: Owner = by;
   const original = t.startOwner;
-  if (isPower(original) && original !== by && TEAM[original] === TEAM[by] && allied(state.owner[capitalOf(original)], original)) {
+  // A liberated capital always goes back to its owner, who then gets its other land back the same way.
+  const ownCapital = t.capital && loc === capitalOf(original as Power);
+  if (isPower(original) && original !== by && TEAM[original] === TEAM[by] && (ownCapital || allied(state.owner[capitalOf(original)], original))) {
     next = original;
   }
   if (prev === next) return;
   state.owner[loc] = next;
-  if (t.capital && isPower(prev) && hostile(prev, by)) {
+  if (t.capital && isPower(prev) && hostile(prev, by) && loc === capitalOf(prev)) {
     state.treasury[by] += state.treasury[prev];
     state.treasury[prev] = 0;
   }

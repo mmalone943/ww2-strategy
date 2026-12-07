@@ -2,7 +2,7 @@ import type { BattleUnit } from '../engine/combat';
 import { getMap, isSea, type Territory } from '../engine/map/graph';
 import { allied, hostile, TEAM, TURN_ORDER, type Power } from '../engine/powers';
 import type { Rng } from '../engine/rng';
-import { capitalOf, type GameState, type Unit } from '../engine/state';
+import { capitalOf, income, type GameState, type Unit } from '../engine/state';
 import { combatMods } from '../engine/tech';
 import { UNITS, type UnitType } from '../engine/units';
 import { doctrineFor, SKILL, type AiConfig, type Doctrine, type Skill } from './config';
@@ -95,16 +95,43 @@ export interface Ctx {
   /** Units already given a job this phase. */
   used: Set<number>;
   notes: string[];
+  /** The last enemy capital still standing, once all the others have fallen (the Allies' endgame). */
+  endgame?: string;
+  /**
+   * How much more an enemy loss is worth than one of ours (1 = even). In the endgame the
+   * Allies out-produce the last Axis power and can afford to trade units for its.
+   */
+  attrition: number;
 }
 
 export function makeCtx(state: GameState, cfg: AiConfig, rng: Rng): Ctx {
   const me = state.current;
+  let doc = doctrineFor(me, cfg.historical);
+  // Endgame: the Allies need both Axis capitals. Once one has fallen, everything goes to the other.
+  let endgame: string | undefined;
+  const axisCaps = TURN_ORDER.filter((p) => hostile(p, me)).map((p) => capitalOf(p));
+  const standing = axisCaps.filter((c) => hostile(state.owner[c], me));
+  if (TEAM[me] === 'allies' && axisCaps.length > 1 && standing.length === 1 && SKILL[cfg.difficulty].navalPlanning) {
+    endgame = standing[0];
+    if (me === 'usa' || me === 'uk') {
+      const pacificWar = endgame === capitalOf('japan');
+      doc = { ...doc, europeFirst: pacificWar ? 0.1 : 0.9, navyShare: Math.max(doc.navyShare, 0.5) };
+    }
+  }
+  let attrition = 1;
+  if (endgame) {
+    const ours = TURN_ORDER.filter((p) => allied(p, me)).reduce((n, p) => n + income(state, p), 0);
+    const theirs = TURN_ORDER.filter((p) => hostile(p, me)).reduce((n, p) => n + income(state, p), 0);
+    attrition = Math.max(1, Math.min(2.5, ours / Math.max(1, theirs) / 2));
+  }
   return {
     state,
     me,
     cfg,
     skill: SKILL[cfg.difficulty],
-    doc: doctrineFor(me, cfg.historical),
+    doc,
+    endgame,
+    attrition,
     rng,
     enemies: TURN_ORDER.filter((p) => hostile(p, me) && alive(state, p)),
     friends: TURN_ORDER.filter((p) => p !== me && allied(p, me)),
