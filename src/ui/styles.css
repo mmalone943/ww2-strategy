@@ -188,3 +188,7 @@ textarea { width: 100%; font: 12px ui-monospace, monospace; }
   .dialog { padding: 14px; }
   .battle .sides { grid-template-columns: 1fr; }
 }
+
+/* Doctrine line under each nation in the setup table */
+table.players tr.doctrine td { padding-top: 0; padding-bottom: 6px; font-size: 12px; line-height: 1.3; }
+table.players tr.doctrine[hidden] { display: none; }

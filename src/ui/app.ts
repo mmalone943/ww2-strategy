@@ -45,6 +45,7 @@ import {
   type Unit,
   type UnitType,
 } from '../engine';
+import { aiPhase, doctrineFor } from '../ai';
 import { iconSvg, UNIT_LABEL } from './icons';
 import { esc, MapView } from './mapview';
 
@@ -99,6 +100,9 @@ export class App {
   private tooltip = el('div', 'tooltip');
   private modal = el('div', 'modal');
   private toastEl = el('div', 'toast');
+  private aiTimer: number | undefined;
+  private aiPaused = false;
+  private aiDelay = 500;
 
   constructor(root: HTMLElement) {
     const main = el('main', 'main');
@@ -125,7 +129,7 @@ export class App {
     this.modal.addEventListener('change', (e) => this.onChange(e));
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') this.clearSelection();
-      if ((e.ctrlKey || e.metaKey) && e.key === 'z') this.doUndo();
+      if ((e.ctrlKey || e.metaKey) && e.key === 'z' && this.state && !this.isAi()) this.doUndo();
     });
 
     // Show the opening map behind the setup screen.
@@ -139,6 +143,8 @@ export class App {
   // -------------------------------------------------------------------------
 
   startGame(session: Session, options: Partial<GameOptions>) {
+    this.stopAi();
+    this.aiPaused = false;
     this.session = session;
     this.state = newGame(options);
     this.undo = [];
@@ -152,6 +158,8 @@ export class App {
   loadGame(json: string) {
     const data = JSON.parse(json) as { session: Session; state: GameState };
     if (!data.state?.units || !data.session?.players) throw new Error('not a saved game');
+    this.stopAi();
+    this.aiPaused = false;
     this.session = data.session;
     this.state = data.state;
     this.undo = [];
@@ -176,6 +184,71 @@ export class App {
     this.renderSide();
     this.save();
     if (this.state.winner) this.showGameOver();
+    else this.scheduleAi();
+  }
+
+  // -------------------------------------------------------------------------
+  // Computer players
+  // -------------------------------------------------------------------------
+
+  private isAi(p: Power = this.state.current): boolean {
+    return this.session?.players[p]?.controller === 'ai';
+  }
+
+  private scheduleAi() {
+    if (this.aiTimer !== undefined || this.aiPaused || !this.state || this.state.winner || !this.isAi()) return;
+    this.aiTimer = window.setTimeout(() => {
+      this.aiTimer = undefined;
+      this.aiStep();
+    }, this.aiDelay);
+  }
+
+  private stopAi() {
+    if (this.aiTimer !== undefined) window.clearTimeout(this.aiTimer);
+    this.aiTimer = undefined;
+  }
+
+  /** Let the computer play one phase, then show the result before the next. */
+  private aiStep() {
+    const s = this.state;
+    if (s.winner || !this.isAi() || this.aiPaused) return;
+    // Wait while a dialog (menu, battle report) is open.
+    if (!this.modal.hidden) return this.scheduleAi();
+    const p = s.current;
+    const phase = s.phase;
+    const who = this.session.players[p];
+    try {
+      const step = aiPhase(s, { difficulty: who.difficulty, historical: this.session.historical }, this.rng);
+      for (const n of step.notes) s.log.push(`${POWER_NAME[p]}: ${n}`);
+      for (const e of step.events) if (e.kind === 'aircraftLost' || e.kind === 'victory') this.toast(e.text);
+      if (phase === 'combat' && step.battles.length) {
+        const won = step.battles.filter((b) => b.captured).map((b) => getMap().locations[b.loc].name);
+        this.toast(`${POWER_NAME[p]} fought ${step.battles.length} battle${step.battles.length > 1 ? 's' : ''}${won.length ? ` — took ${won.join(', ')}` : ''}`);
+      }
+    } catch (err) {
+      console.error(err);
+      who.controller = 'human';
+      this.toast(`The computer player for ${POWER_NAME[p]} hit an error; you have control. (${(err as Error).message})`);
+    }
+    this.undo = [];
+    this.clearSelection(false);
+    if (s.current !== p && !this.isAi()) this.toast(`${POWER_NAME[s.current]}'s turn`);
+    this.refresh();
+  }
+
+  private aiPanel(): string {
+    const s = this.state;
+    const p = s.current;
+    const who = this.session.players[p];
+    const doc = doctrineFor(p, this.session.historical);
+    const speed = (ms: number, label: string) =>
+      `<button data-a="aispeed" data-ms="${ms}" class="${this.aiDelay === ms ? 'primary' : ''}">${label}</button>`;
+    return `<section class="phasebox"><h2>${POWER_NAME[p]} — computer</h2>
+      <p class="help">${PHASE_TITLE[s.phase]} · ${who.difficulty} difficulty${this.session.historical ? ' · historical style' : ''}</p>
+      ${this.session.historical ? `<p class="dim">${esc(doc.summary)}</p>` : ''}
+      <div class="row">${speed(1200, 'Slow')}${speed(500, 'Normal')}${speed(80, 'Fast')}
+        <button data-a="aipause">${this.aiPaused ? '▶ Resume' : '❚❚ Pause'}</button></div>
+      <p class="dim">You can take over a nation from the menu.</p></section>`;
   }
 
   private checkpoint() {
@@ -225,8 +298,8 @@ export class App {
       </div>
       <div class="vc" title="Victory cities held">★ Axis ${vc.axis.length} · Allies ${vc.allies.length}</div>
       <div class="spacer"></div>
-      <button data-a="undo" ${this.undo.length ? '' : 'disabled'} title="Undo (Ctrl+Z)">↶ Undo</button>
-      <button class="primary" data-a="end" ${end.disabled ? 'disabled' : ''}>${end.label}</button>
+      <button data-a="undo" ${this.undo.length && !this.isAi() ? '' : 'disabled'} title="Undo (Ctrl+Z)">↶ Undo</button>
+      ${this.isAi() && !s.winner ? `<button class="primary" disabled>Computer playing…</button>` : `<button class="primary" data-a="end" ${end.disabled ? 'disabled' : ''}>${end.label}</button>`}
       <button data-a="fullscreen" title="Full screen">⛶</button>
       <button data-a="menu" title="Menu">☰</button>`;
   }
@@ -282,6 +355,10 @@ export class App {
 
   private renderSide() {
     const s = this.state;
+    if (this.isAi() && !s.winner) {
+      this.side.innerHTML = this.aiPanel() + (this.sel ? this.infoPanel(this.sel) : '') + this.logPanel();
+      return;
+    }
     let html = `<section class="phasebox"><h2>${PHASE_TITLE[s.phase]}</h2><p class="help">${PHASE_HELP[s.phase]}</p>`;
     switch (s.phase) {
       case 'research':
@@ -483,7 +560,8 @@ export class App {
 
   private logPanel(): string {
     const lines = this.state.log.slice(-30).reverse();
-    return `<section class="log"><h3>Log</h3>${lines.map((l) => `<div>${esc(l)}</div>`).join('')}</section>`;
+    const named = (l: string) => l.replace(/^(germany|ussr|japan|uk|usa)\b/, (m) => POWER_NAME[m as Power]).replace(/ (east|west|north|south|central)_(\w+)/g, (_m, a: string, b: string) => ` ${a[0].toUpperCase()}${a.slice(1)} ${b[0].toUpperCase()}${b.slice(1)}`);
+    return `<section class="log"><h3>Log</h3>${lines.map((l) => `<div>${esc(named(l))}</div>`).join('')}</section>`;
   }
 
   // -------------------------------------------------------------------------
@@ -562,6 +640,12 @@ export class App {
   private onMapClick(id: string) {
     const s = this.state;
     if (s.winner) return;
+    if (this.isAi()) {
+      this.sel = this.sel === id ? null : id;
+      this.map.select(this.sel);
+      this.renderSide();
+      return;
+    }
     // Act on highlighted destinations first.
     if ((s.phase === 'combatMove' || s.phase === 'nonCombatMove') && this.sel) {
       if (this.mode.kind === 'unload') {
@@ -650,7 +734,23 @@ export class App {
     const a = btn.dataset.a!;
     const s = this.state;
     const t = btn.dataset.t as UnitType;
+    const always = ['fullscreen', 'menu', 'close', 'copysave', 'pastesave', 'loadpaste', 'newgame', 'start', 'continue', 'savefile', 'loadfile', 'aispeed', 'aipause', 'takeover', 'handover'];
+    if (s && this.isAi() && !always.includes(a)) return;
     switch (a) {
+      case 'aispeed':
+        this.aiDelay = Number(btn.dataset.ms) || 500;
+        break;
+      case 'aipause':
+        this.aiPaused = !this.aiPaused;
+        break;
+      case 'takeover':
+      case 'handover': {
+        const p = btn.dataset.p as Power;
+        this.session.players[p].controller = a === 'takeover' ? 'human' : 'ai';
+        this.closeModal();
+        this.toast(`${POWER_NAME[p]} is now played by ${a === 'takeover' ? 'you' : 'the computer'}`);
+        break;
+      }
       case 'undo':
         return this.doUndo();
       case 'end':
@@ -767,6 +867,13 @@ export class App {
         if (err) this.toast(err);
       } else for (const b of bombers) b.sbr = undefined;
       this.refresh();
+    }
+    if (input.dataset.a === 'ctl') {
+      const d = this.modal.querySelector<HTMLSelectElement>(`#d-${input.dataset.p}`);
+      if (d) d.disabled = (input as unknown as HTMLSelectElement).value !== 'ai';
+    }
+    if (input.id === 'o-hist') {
+      for (const r of this.modal.querySelectorAll<HTMLElement>('tr.doctrine')) r.hidden = !input.checked;
     }
     if (input.name === 'vmode') {
       const n = this.modal.querySelector<HTMLInputElement>('#o-cities');
@@ -899,28 +1006,30 @@ export class App {
   private closeModal() {
     this.modal.hidden = true;
     this.modal.innerHTML = '';
+    if (this.state) this.scheduleAi();
   }
 
   showSetup(canContinue: boolean) {
     let rows = '';
     for (const p of TURN_ORDER) {
       rows += `<tr><td><span class="chip own-${p}">${POWER_NAME[p]}</span></td>
-        <td><select id="c-${p}"><option value="human">Human</option><option value="ai" disabled>Computer (coming next)</option></select></td>
-        <td><select id="d-${p}" disabled><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select></td></tr>`;
+        <td><select id="c-${p}" data-a="ctl" data-p="${p}"><option value="human" ${p === 'germany' ? 'selected' : ''}>Human</option><option value="ai" ${p !== 'germany' ? 'selected' : ''}>Computer</option></select></td>
+        <td><select id="d-${p}" ${p === 'germany' ? 'disabled' : ''}><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select></td></tr>
+        <tr class="doctrine"><td></td><td colspan="2" class="dim">${esc(doctrineFor(p, true).summary)}</td></tr>`;
     }
     this.openModal(`<div class="dialog setup">
       <h1>Global Front <span>1942</span></h1>
       <p class="dim">A grand-strategy game of the Second World War for up to five players.</p>
       <h3>Players</h3>
       <table class="players"><thead><tr><th>Nation</th><th>Played by</th><th>AI difficulty</th></tr></thead><tbody>${rows}</tbody></table>
-      <label class="row"><input type="checkbox" id="o-hist" disabled> Computer players follow their nation's historical way of war <span class="dim">(with the AI)</span></label>
+      <label class="row"><input type="checkbox" id="o-hist" checked> Computer players follow their nation's historical way of war <span class="dim">(as described under each nation)</span></label>
       <h3>Optional rules</h3>
       <label class="row"><input type="checkbox" id="o-ll"> Low-luck dice (fewer extreme results)</label>
       <label class="row"><input type="checkbox" id="o-tech"> Technology research</label>
       <label class="row"><input type="checkbox" id="o-no"> National objectives (bonus income)</label>
       <label class="row"><input type="checkbox" id="o-neu"> Neutral nations can be attacked</label>
       <div class="row"><span>Axis victory:</span>
-        <label><input type="radio" name="vmode" value="cities" checked> hold <input type="number" id="o-cities" value="15" min="10" max="22"> of 22 victory cities</label>
+        <label><input type="radio" name="vmode" value="cities" checked> hold <input type="number" id="o-cities" value="16" min="10" max="22"> of 22 victory cities</label>
         <label><input type="radio" name="vmode" value="capitals"> take Moscow, London and Washington</label></div>
       <p class="dim">The Allies win by capturing Berlin and Tokyo.</p>
       <div class="row end">
@@ -949,7 +1058,7 @@ export class App {
         nationalObjectives: q<HTMLInputElement>('#o-no').checked,
         neutralsAttackable: q<HTMLInputElement>('#o-neu').checked,
         victoryMode: vmode,
-        axisCitiesToWin: Math.min(22, Math.max(10, Number(q<HTMLInputElement>('#o-cities').value) || 15)),
+        axisCitiesToWin: Math.min(22, Math.max(10, Number(q<HTMLInputElement>('#o-cities').value) || 16)),
       },
     );
   }
@@ -966,7 +1075,13 @@ export class App {
         <button data-a="loadfile">Load from file…</button><button data-a="pastesave">Paste save…</button><button data-a="newgame">New game…</button></div>
       <p class="dim">Your game is also saved automatically in this browser after every action.</p>
       ${objectives}
-      <h3>Treasuries</h3><ul>${TURN_ORDER.map((p) => `<li><span class="chip own-${p}">${POWER_NAME[p]}</span> ${s.treasury[p]} PU, income ${income(s, p)}${s.tech[p].length ? `, tech: ${s.tech[p].map((t) => TECHS[t].name).join(', ')}` : ''}</li>`).join('')}</ul>
+      <h3>Nations</h3><ul>${TURN_ORDER.map((p) => {
+        const who = this.session.players[p];
+        const ctl = who.controller === 'ai'
+          ? `computer (${who.difficulty}) <button data-a="takeover" data-p="${p}">Take over</button>`
+          : `you <button data-a="handover" data-p="${p}">Hand to computer</button>`;
+        return `<li><span class="chip own-${p}">${POWER_NAME[p]}</span> ${s.treasury[p]} PU, income ${income(s, p)}${s.tech[p].length ? `, tech: ${s.tech[p].map((t) => TECHS[t].name).join(', ')}` : ''} — ${ctl}</li>`;
+      }).join('')}</ul>
       <p class="dim">Tips: drag to pan, scroll to zoom, Esc clears a selection, Ctrl+Z undoes a move.</p>
       <div class="row end"><button class="primary" data-a="close">Close</button></div></div>`);
   }
