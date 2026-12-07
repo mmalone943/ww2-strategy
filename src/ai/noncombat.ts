@@ -94,6 +94,19 @@ function fleetObjectives(ctx: Ctx, g: Geo): { zone: string; w: number }[] {
     if (v < 4) continue;
     for (const z of t.seas) if (staging.some((h) => seaDist(h, z) <= 2)) out.push({ zone: z, w: Math.min(12, v * 0.5) });
   }
+  // Clear the way to an enemy capital we can invade by sea.
+  const lastCapital = ctx.enemies.filter((e) => hostile(s.owner[capitalOf(e)], ctx.me)).length === 1;
+  for (const z of assaultZones(ctx)) out.push({ zone: z, w: lastCapital ? 30 : 12 });
+  // Break an enemy blockade of our own or an ally's capital: worth rallying fleets from far away.
+  for (const p of [ctx.me, ...ctx.friends]) {
+    const cap = capitalOf(p);
+    if (s.owner[cap] !== p) continue;
+    const coast = (map.locations[cap] as { seas?: string[] }).seas ?? [];
+    for (const z of coast) {
+      const blockers = Object.values(s.units).filter((u) => u.loc === z && hostile(u.owner, ctx.me) && isWarship(u.t));
+      if (listValue(blockers) >= 20) out.push({ zone: z, w: Math.min(45, listValue(blockers) * 0.6) });
+    }
+  }
   // Keep home waters covered when enemy ships are about.
   for (const h of home) {
     const danger = Object.values(s.units).filter((u) => hostile(u.owner, ctx.me) && isWarship(u.t) && seaDist(u.loc, h) <= 2);
@@ -252,7 +265,35 @@ function bestDropZones(ctx: Ctx, g: Geo): Set<string> {
     .filter((x) => x.v > -Infinity)
     .sort((a, b) => b.v - a.v)
     .slice(0, 2);
-  return new Set(drops.flatMap((d) => d.t.seas));
+  const out = new Set(drops.flatMap((d) => d.t.seas));
+  for (const z of assaultZones(ctx)) out.add(z);
+  return out;
+}
+
+/**
+ * Sea zones next to an enemy capital we can strike from by sea, where our navy (with allies')
+ * is stronger than the enemy fleet guarding it. Loaded transports wait there for the assault.
+ */
+function assaultZones(ctx: Ctx): string[] {
+  if (!ctx.skill.amphibious || !ctx.skill.navalPlanning) return [];
+  const s = ctx.state;
+  const out: string[] = [];
+  const capsLeft = ctx.enemies.filter((e) => hostile(s.owner[capitalOf(e)], ctx.me)).length;
+  for (const e of ctx.enemies) {
+    const cap = capitalOf(e);
+    if (!hostile(s.owner[cap], ctx.me)) continue;
+    const coast = (getMap().locations[cap] as { seas?: string[] }).seas ?? [];
+    if (!coast.length) continue;
+    const guard = Object.values(s.units).filter((u) => hostile(u.owner, ctx.me) && isWarship(u.t) && coast.some((z) => seaDist(u.loc, z) <= 3));
+    // Only ships close enough to matter; the last enemy capital may draw ships from further away.
+    const range = capsLeft === 1 ? 10 : 5;
+    const ours = Object.values(s.units).filter(
+      (u) => allied(u.owner, ctx.me) && isWarship(u.t) && u.t !== 'transport' && coast.some((z) => seaDist(u.loc, z) <= range),
+    );
+    if (listValue(ours) < listValue(guard) * 1.6 + 10) continue;
+    out.push(...coast);
+  }
+  return out;
 }
 
 function minSea(z: string, set: Set<string>) {

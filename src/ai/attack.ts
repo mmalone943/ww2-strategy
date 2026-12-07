@@ -1,10 +1,11 @@
 import { setStrategicBombing } from '../engine/battle';
 import { getMap, isSea, type Territory } from '../engine/map/graph';
 import { cannotMove, cargoOf, destinations, fitsTransport, loadTransport, moveUnits, unloadTransport } from '../engine/movement';
-import { allied, hostile, isPower, type Power } from '../engine/powers';
+import { allied, hostile, isPower, TURN_ORDER, type Power } from '../engine/powers';
 import { blockingShips, capitalOf, enemiesAt, type GameState, type Unit } from '../engine/state';
 import { BOMBARDERS, UNITS, type UnitType } from '../engine/units';
 import {
+  airDist,
   coastOf,
   cost,
   holdChance,
@@ -156,6 +157,50 @@ function counterCost(ctx: Ctx, loc: string, kind: 'land' | 'sea', survivors: Uni
   return worst;
 }
 
+/** Allies who move after us and before any enemy does (e.g. the US right after the UK). */
+export function followers(ctx: Ctx): Power[] {
+  const out: Power[] = [];
+  const i = TURN_ORDER.indexOf(ctx.me);
+  for (let k = 1; k < TURN_ORDER.length; k++) {
+    const p = TURN_ORDER[(i + k) % TURN_ORDER.length];
+    if (!ctx.friends.includes(p)) break;
+    out.push(p);
+  }
+  return out;
+}
+
+/**
+ * Troops and fighters our following allies can bring into `target` before the enemy moves:
+ * land units next door, cargo their transports nearby can land, fighters in range.
+ */
+export function allyFollowUp(ctx: Ctx, target: string): Unit[] {
+  if (ctx.skill.alliance !== 'full') return [];
+  const s = ctx.state;
+  const coast = new Set(coastOf(target));
+  const out: Unit[] = [];
+  for (const f of followers(ctx)) {
+    const mine = unitsOf(s, f);
+    for (const u of mine) {
+      if (isLandType(u.t) && u.t !== 'aa' && !isSea(getMap(), u.loc) && landDist(s, u.loc, target) === 1) out.push(u);
+      else if (u.t === 'fighter' && airDist(u.loc, target) <= 4) out.push(u);
+    }
+    if (!coast.size) continue;
+    // Sealift: each transport within two zones of the target's coast lands its cargo or two waiting troops.
+    const taken = new Set(out.map((u) => u.id));
+    for (const tr of mine.filter((u) => u.t === 'transport')) {
+      if (![...coast].some((z) => seaDist(tr.loc, z) <= 2)) continue;
+      const cargo = cargoOf(s, tr.id);
+      const load = cargo.length
+        ? cargo
+        : mine
+            .filter((u) => isLandType(u.t) && u.t !== 'aa' && !taken.has(u.id) && !u.on && coastOf(u.loc).includes(tr.loc))
+            .slice(0, 2);
+      for (const u of load) if (!taken.has(u.id)) (taken.add(u.id), out.push(u));
+    }
+  }
+  return out;
+}
+
 function expectedSurvivors(o: Odds, keep: (t: UnitType) => boolean): Unit[] {
   const out: Unit[] = [];
   o.attackerOrder.forEach((t, k) => {
@@ -172,7 +217,11 @@ function scorePlan(ctx: Ctx, target: string, kind: 'land' | 'sea', o: Odds, atta
     const value = territoryValue(ctx, target) * noise(ctx);
     let counter = { net: 0, hold: 0.7 };
     if (ctx.skill.counterAttacks) {
-      const surv = [...expectedSurvivors(o, isLandType), ...teamAt(s, target, ctx.me).filter((u) => !killed.has(u.id))];
+      const surv = [
+        ...expectedSurvivors(o, isLandType),
+        ...teamAt(s, target, ctx.me).filter((u) => !killed.has(u.id)),
+        ...allyFollowUp(ctx, target),
+      ];
       counter = counterCost(ctx, target, 'land', surv, killed, territoryValue(ctx, target, false));
     }
     // A territory we are likely to lose again is worth one turn of income, not its full value.

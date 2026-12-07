@@ -179,6 +179,16 @@ export function keyTerritories(ctx: Ctx, includeAllies: boolean): Map<string, nu
       if (s.factory[t.id] && t.income >= 2) out.set(t.id, ctx.skill.keyGoal * (p === ctx.me ? 1 : 0.85));
     }
   }
+  // Full alliance: an ally's valuable front-line coast (a fresh beachhead) is ours to hold too.
+  if (includeAllies && ctx.skill.alliance === 'full') {
+    for (const t of getMap().territories) {
+      const o = s.owner[t.id];
+      if (o === ctx.me || !ctx.friends.includes(o as Power) || out.has(t.id) || !t.seas.length) continue;
+      if (!t.city && t.income < 3) continue;
+      if (!t.land.some((n) => s.owner[n] !== 'neutral' && hostile(s.owner[n], ctx.me))) continue;
+      out.set(t.id, ctx.skill.keyGoal * 0.7);
+    }
+  }
   // Victory cities decide the game: hold our own when the city count matters.
   if (s.options.victoryMode === 'cities') {
     for (const t of getMap().territories) {
