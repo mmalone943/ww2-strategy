@@ -253,14 +253,14 @@ export class App {
     }
   }
 
-  private doEndPhase() {
+  private doEndPhase(confirmed = false) {
     const s = this.state;
-    if (s.phase === 'nonCombatMove') {
+    if (!confirmed && s.phase === 'nonCombatMove') {
       const lost = strandedAircraft(s);
-      if (lost.length && !confirm(`${lost.length} aircraft have nowhere to land and will be lost. Continue?`)) return;
+      if (lost.length) return this.ask(`${lost.length} aircraft have nowhere to land and will be lost.`, 'Lose them and continue');
     }
-    if (s.phase === 'place' && Object.values(s.purchased).some((n) => n)) {
-      if (!confirm('Some purchased units are not placed. They will wait until next turn. End turn?')) return;
+    if (!confirmed && s.phase === 'place' && Object.values(s.purchased).some((n) => n)) {
+      return this.ask('Some purchased units are not placed. They will wait until next turn.', 'End turn');
     }
     const before = s.current;
     try {
@@ -656,8 +656,29 @@ export class App {
       case 'end':
         return this.doEndPhase();
       case 'fullscreen':
-        if (document.fullscreenElement) void document.exitFullscreen();
-        else void document.documentElement.requestFullscreen?.();
+        if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+        else
+          document.documentElement.requestFullscreen?.().catch(() => this.toast('Full screen is not available here — try your browser’s own full-screen key (F11).'));
+        return;
+      case 'confirm-end':
+        this.closeModal();
+        return this.doEndPhase(true);
+      case 'copysave':
+        navigator.clipboard
+          .writeText(JSON.stringify({ session: this.session, state: this.state }))
+          .then(() => this.toast('Saved game copied to the clipboard'))
+          .catch(() => this.toast('Copy was blocked by the browser'));
+        return;
+      case 'pastesave':
+        return this.openModal(`<div class="dialog"><h2>Paste a saved game</h2>
+          <textarea id="pastebox" rows="8" placeholder="Paste the saved game text here"></textarea>
+          <div class="row end"><button data-a="close">Cancel</button><button class="primary" data-a="loadpaste">Load</button></div></div>`);
+      case 'loadpaste':
+        try {
+          this.loadGame((this.modal.querySelector('#pastebox') as HTMLTextAreaElement).value);
+        } catch (err) {
+          this.toast(`Could not load: ${(err as Error).message}`);
+        }
         return;
       case 'menu':
         return this.showMenu();
@@ -905,6 +926,7 @@ export class App {
       <div class="row end">
         ${canContinue ? '<button data-a="continue">Continue saved game</button>' : ''}
         <button data-a="loadfile">Load from file…</button>
+        <button data-a="pastesave">Paste save…</button>
         ${this.state ? '<button data-a="close">Cancel</button>' : ''}
         <button class="primary" data-a="start">Start new game</button></div></div>`);
   }
@@ -940,7 +962,9 @@ export class App {
           .join('')}</ul>`
       : '';
     this.openModal(`<div class="dialog"><h2>Menu</h2>
-      <div class="row wrap"><button data-a="savefile">Save to file</button><button data-a="loadfile">Load from file…</button><button data-a="newgame">New game…</button></div>
+      <div class="row wrap"><button data-a="savefile">Download save file</button><button data-a="copysave">Copy save</button>
+        <button data-a="loadfile">Load from file…</button><button data-a="pastesave">Paste save…</button><button data-a="newgame">New game…</button></div>
+      <p class="dim">Your game is also saved automatically in this browser after every action.</p>
       ${objectives}
       <h3>Treasuries</h3><ul>${TURN_ORDER.map((p) => `<li><span class="chip own-${p}">${POWER_NAME[p]}</span> ${s.treasury[p]} PU, income ${income(s, p)}${s.tech[p].length ? `, tech: ${s.tech[p].map((t) => TECHS[t].name).join(', ')}` : ''}</li>`).join('')}</ul>
       <p class="dim">Tips: drag to pan, scroll to zoom, Esc clears a selection, Ctrl+Z undoes a move.</p>
@@ -977,6 +1001,12 @@ export class App {
     this.openModal(`<div class="dialog"><h1>${w === 'axis' ? 'Axis' : 'Allied'} Victory</h1>
       <p>The war ended in round ${this.state.round}.</p>
       <div class="row end"><button data-a="close">View map</button><button class="primary" data-a="newgame">New game…</button></div></div>`);
+  }
+
+  /** In-page confirmation (browser pop-ups can be blocked). */
+  private ask(message: string, yes: string) {
+    this.openModal(`<div class="dialog"><h2>Are you sure?</h2><p>${esc(message)}</p>
+      <div class="row end"><button data-a="close">Go back</button><button class="primary" data-a="confirm-end">${esc(yes)}</button></div></div>`);
   }
 
   private toast(msg: string) {
