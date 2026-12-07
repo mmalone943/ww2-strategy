@@ -109,7 +109,7 @@ export const START_FORCES: Record<Power, Record<string, Force>> = {
     hawaii: { infantry: 3, fighter: 1, aa: 1 },
     midway: { infantry: 1 },
     brazil: { infantry: 1 },
-    west_china: { infantry: 6, artillery: 1, fighter: 1, aa: 1 },
+    west_china: { infantry: 8, artillery: 1, fighter: 1, aa: 1 },
     yunnan: { infantry: 3 },
     sinkiang: { infantry: 1 },
     sz_us_east_coast: { destroyer: 1, transport: 2 },
