@@ -5,6 +5,28 @@ export interface BattleUnit {
   t: UnitType;
   /** Remaining hit points (2 for undamaged battleships and carriers). */
   hp: number;
+  /** Game unit id, carried through so results can be applied to the board. */
+  id?: number;
+}
+
+/** Technology effects relevant in battle. */
+export interface TechMods {
+  /** Fighters defend at 5. */
+  jetFighters?: boolean;
+  /** Submarines attack at 3. */
+  superSubs?: boolean;
+  /** Bombers roll two dice when attacking. */
+  heavyBombers?: boolean;
+  /** AA guns hit on 1-2. */
+  radar?: boolean;
+}
+
+export interface RoundLog {
+  round: number;
+  attackerHits: number;
+  defenderHits: number;
+  attackerLost: UnitType[];
+  defenderLost: UnitType[];
 }
 
 export type BattleKind = 'land' | 'sea';
@@ -24,6 +46,10 @@ export interface BattleSetup {
   /** Override casualty order (first = taken first). */
   casualtyOrder?: (side: Side, units: BattleUnit[]) => BattleUnit[];
   maxRounds?: number;
+  attackerTech?: TechMods;
+  defenderTech?: TechMods;
+  /** Keep a round-by-round log (for the battle screen). */
+  record?: boolean;
 }
 
 export interface RoundState {
@@ -44,6 +70,8 @@ export interface BattleResult {
   defenderLoss: number;
   /** True if a land battle ended with an attacking land unit in the territory. */
   captured: boolean;
+  /** Round 0 holds anti-aircraft fire. Only filled when `record` is set. */
+  log: RoundLog[];
 }
 
 export const unit = (t: UnitType): BattleUnit => ({ t, hp: UNITS[t].hp });
@@ -111,7 +139,7 @@ function rollPool(strengths: number[], rng: Rng, lowLuck: boolean): number {
 }
 
 /** Strength of each firing unit, grouped by targeting restriction. */
-function firePower(side: Side, firing: BattleUnit[], enemy: BattleUnit[], subsOnly: boolean | null) {
+function firePower(side: Side, firing: BattleUnit[], enemy: BattleUnit[], subsOnly: boolean | null, tech: TechMods = {}) {
   const hasDestroyer = firing.some((u) => u.t === 'destroyer');
   const enemyHasSub = enemy.some((u) => u.t === 'submarine');
   const noAir: number[] = [];
@@ -128,9 +156,14 @@ function firePower(side: Side, firing: BattleUnit[], enemy: BattleUnit[], subsOn
       v += 1;
       artillery--;
     }
-    if (isSub) noAir.push(v);
-    else if (isAir(u.t) && enemyHasSub && !hasDestroyer) noSub.push(v);
-    else any.push(v);
+    if (side === 'defender' && u.t === 'fighter' && tech.jetFighters) v = 5;
+    if (side === 'attacker' && isSub && tech.superSubs) v = 3;
+    const dice = side === 'attacker' && u.t === 'bomber' && tech.heavyBombers ? 2 : 1;
+    for (let d = 0; d < dice; d++) {
+      if (isSub) noAir.push(v);
+      else if (isAir(u.t) && enemyHasSub && !hasDestroyer) noSub.push(v);
+      else any.push(v);
+    }
   }
   return { noAir, noSub, any };
 }
@@ -189,6 +222,7 @@ export function resolveBattle(setup: BattleSetup, rng: Rng): BattleResult {
   let def = setup.defenders.map((u) => ({ ...u }));
   const attLost: BattleUnit[] = [];
   const defLost: BattleUnit[] = [];
+  const log: RoundLog[] = [];
   const prune = () => {
     att = att.filter((u) => u.hp > 0);
     def = def.filter((u) => u.hp > 0);
@@ -200,12 +234,13 @@ export function resolveBattle(setup: BattleSetup, rng: Rng): BattleResult {
     const air = att.filter((u) => isAir(u.t));
     if (aaGuns > 0 && air.length > 0) {
       const shots = Math.min(air.length, aaGuns * AA_MAX_TARGETS);
-      const hits = rollPool(new Array(shots).fill(1), rng, lowLuck);
+      const hits = rollPool(new Array(shots).fill(setup.defenderTech?.radar ? 2 : 1), rng, lowLuck);
       const targets = [...air].sort((a, b) => UNITS[a.t].cost - UNITS[b.t].cost).slice(0, hits);
       for (const u of targets) {
         u.hp = 0;
         attLost.push(u);
       }
+      if (setup.record) log.push({ round: 0, attackerHits: 0, defenderHits: hits, attackerLost: targets.map((u) => u.t), defenderLost: [] });
       prune();
     }
   }
@@ -220,13 +255,15 @@ export function resolveBattle(setup: BattleSetup, rng: Rng): BattleResult {
     if (!attArmed && !defArmed) break;
     if (!anyHitsPossible(att, def) && !anyHitsPossible(def, att)) break;
     round++;
+    const attLostBefore = attLost.length;
+    const defLostBefore = defLost.length;
 
     // Submarine surprise strike: fires first unless the enemy has a destroyer.
     for (const side of ['attacker', 'defender'] as const) {
       const mine = side === 'attacker' ? att : def;
       const theirs = side === 'attacker' ? def : att;
       if (!mine.some((u) => u.t === 'submarine') || theirs.some((u) => u.t === 'destroyer')) continue;
-      const fp = firePower(side, mine, theirs, true);
+      const fp = firePower(side, mine, theirs, true, side === 'attacker' ? setup.attackerTech : setup.defenderTech);
       const hits = { noAir: rollPool(fp.noAir, rng, lowLuck), noSub: 0, any: 0 };
       const dead = applyHits(side === 'attacker' ? 'defender' : 'attacker', theirs, hits, order);
       (side === 'attacker' ? defLost : attLost).push(...dead);
@@ -236,8 +273,8 @@ export function resolveBattle(setup: BattleSetup, rng: Rng): BattleResult {
     // Main simultaneous fire. Subs that already struck do not fire again.
     const attSubsFired = att.some((u) => u.t === 'submarine') && !def.some((u) => u.t === 'destroyer');
     const defSubsFired = def.some((u) => u.t === 'submarine') && !att.some((u) => u.t === 'destroyer');
-    const afp = firePower('attacker', att, def, attSubsFired ? false : null);
-    const dfp = firePower('defender', def, att, defSubsFired ? false : null);
+    const afp = firePower('attacker', att, def, attSubsFired ? false : null, setup.attackerTech);
+    const dfp = firePower('defender', def, att, defSubsFired ? false : null, setup.defenderTech);
     if (round === 1 && setup.bombard?.length) {
       afp.any.push(...setup.bombard.map((t) => UNITS[t].attack));
     }
@@ -264,6 +301,12 @@ export function resolveBattle(setup: BattleSetup, rng: Rng): BattleResult {
         attLost.push(...att);
         att = [];
       }
+    }
+
+    if (setup.record) {
+      const al = attLost.slice(attLostBefore).map((u) => u.t);
+      const dl = defLost.slice(defLostBefore).map((u) => u.t);
+      log.push({ round, attackerHits: dl.length, defenderHits: al.length, attackerLost: al, defenderLost: dl });
     }
 
     if (att.length && def.length && setup.shouldRetreat?.({ round, attackers: att, defenders: def })) {
@@ -294,5 +337,6 @@ export function resolveBattle(setup: BattleSetup, rng: Rng): BattleResult {
     attackerLoss: lossValue(attLost),
     defenderLoss: lossValue(defLost),
     captured: setup.kind === 'land' && winner === 'attacker' && att.some((u) => isLand(u.t)),
+    log,
   };
 }

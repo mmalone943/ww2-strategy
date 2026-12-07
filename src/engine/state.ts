@@ -1,5 +1,6 @@
 import { getMap, isSea, type GameMap } from './map/graph';
-import { allied, hostile, isPower, TEAM, TURN_ORDER, type Owner, type Power } from './powers';
+import { allied, hostile, isPower, TEAM, TURN_ORDER, type Owner, type Power, type Team } from './powers';
+import type { TechId } from './tech';
 import { START_FORCES } from './setup';
 import { UNITS, type UnitType } from './units';
 
@@ -10,8 +11,13 @@ export interface GameOptions {
   techResearch: boolean;
   /** Bonus income for achieving national objectives. */
   nationalObjectives: boolean;
-  /** Victory cities a side must hold at the end of a round to win. */
-  victoryCities: number;
+  /**
+   * 'cities': Axis win holding `axisCitiesToWin` victory cities at the end of a round.
+   * 'capitals': Axis must hold Moscow, London and Washington.
+   * Either way the Allies win by holding Berlin and Tokyo.
+   */
+  victoryMode: 'cities' | 'capitals';
+  axisCitiesToWin: number;
   /** Allow attacking neutral territories. */
   neutralsAttackable: boolean;
   seed?: number;
@@ -21,7 +27,8 @@ export const DEFAULT_OPTIONS: GameOptions = {
   lowLuck: false,
   techResearch: false,
   nationalObjectives: false,
-  victoryCities: 15,
+  victoryMode: 'cities',
+  axisCitiesToWin: 13,
   neutralsAttackable: false,
 };
 
@@ -43,6 +50,14 @@ export interface Unit {
   unloaded?: boolean;
   /** Sea zone an amphibious unit landed from. */
   amphibFrom?: string;
+  /** Transport an amphibious unit landed from. */
+  amphibTransport?: number;
+  /** Where the unit was before entering its combat location (retreat target). */
+  cameFrom?: string;
+  /** Bomber flying a strategic bombing raid this turn. */
+  sbr?: boolean;
+  /** Took part in a battle this turn (ships that fought cannot bombard). */
+  fought?: boolean;
 }
 
 export interface GameState {
@@ -56,9 +71,18 @@ export interface GameState {
   units: Record<number, Unit>;
   nextId: number;
   treasury: Record<Power, number>;
-  /** Units bought this turn, waiting for placement. */
+  /** Units bought and waiting for placement (unplaced units carry over). */
   purchased: Partial<Record<UnitType, number>>;
+  /** Purchase being chosen during the purchase phase, paid for when it ends. */
+  buying: Partial<Record<UnitType, number>>;
   options: GameOptions;
+  tech: Record<Power, TechId[]>;
+  /** Combat locations already resolved this turn. */
+  battlesFought: string[];
+  researchedThisTurn: boolean;
+  /** Units placed at each factory this turn. */
+  placedAt: Record<string, number>;
+  winner?: Team;
   log: string[];
 }
 
@@ -81,7 +105,12 @@ export function createGame(options: Partial<GameOptions> = {}): GameState {
     nextId: 1,
     treasury: { germany: 0, ussr: 0, japan: 0, uk: 0, usa: 0 },
     purchased: {},
+    buying: {},
     options: { ...DEFAULT_OPTIONS, ...options },
+    tech: { germany: [], ussr: [], japan: [], uk: [], usa: [] },
+    battlesFought: [],
+    researchedThisTurn: false,
+    placedAt: {},
     log: [],
   };
   for (const p of TURN_ORDER) {

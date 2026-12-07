@@ -33,7 +33,8 @@ export function cannotMove(state: GameState, u: Unit): string | null {
   if (u.unloaded) return 'unit already landed this turn';
   if (phase === 'combatMove' && u.t === 'aa') return 'AA guns move only in non-combat';
   if (phase === 'nonCombatMove' && u.combatMoved && domainOf(u) !== 'air') return 'already moved in combat';
-  if (phase === 'nonCombatMove' && enemiesAt(state, u.loc, u.owner).length > 0) return 'unit is in a battle';
+  if (phase === 'nonCombatMove' && enemiesAt(state, u.loc, u.owner).length > 0 && !state.battlesFought.includes(u.loc))
+    return 'unit is in a battle';
   return null;
 }
 
@@ -300,10 +301,14 @@ export function moveUnits(state: GameState, ids: number[], dest: string): MoveRe
       if (hostile(state.owner[loc], power)) captureTerritory(state, loc, power);
     }
   }
+  const cameFrom = path.length >= 2 ? path[path.length - 2] : group[0].loc;
   for (const u of group) {
     u.loc = dest;
     u.moveLeft -= path.length;
-    if (phase === 'combatMove') u.combatMoved = true;
+    if (phase === 'combatMove') {
+      u.combatMoved = true;
+      u.cameFrom = cameFrom;
+    }
     // Cargo sails with its transport.
     if (u.t === 'transport') for (const c of cargoOf(state, u.id)) c.loc = dest;
     // Land units must stop after entering enemy territory.
@@ -386,6 +391,7 @@ export function unloadTransport(state: GameState, transportId: number, dest: str
     if (phase === 'combatMove') {
       u.combatMoved = true;
       u.amphibFrom = tr.loc;
+      u.amphibTransport = tr.id;
     }
   }
   tr.unloaded = true;
@@ -403,7 +409,7 @@ export function pendingBattles(state: GameState): string[] {
   const p = state.current;
   const out = new Set<string>();
   for (const u of Object.values(state.units)) {
-    if (u.owner !== p || out.has(u.loc)) continue;
+    if (u.owner !== p || out.has(u.loc) || state.battlesFought.includes(u.loc)) continue;
     if (enemiesAt(state, u.loc, p).length > 0) out.add(u.loc);
     else if (!isSea(getMap(), u.loc) && hostile(state.owner[u.loc], p) && UNITS[u.t].domain === 'land') out.add(u.loc);
   }
