@@ -1,6 +1,6 @@
 import { getMap, type Territory } from '../engine/map/graph';
 import { hostile } from '../engine/powers';
-import { blockingShips, income } from '../engine/state';
+import { blockingShips, capitalOf, income } from '../engine/state';
 import { placementSites, placeUnit, setPurchase, unitCost, type Purchase } from '../engine/turn';
 import { UNITS, type UnitType } from '../engine/units';
 import {
@@ -18,7 +18,7 @@ import {
   unitsOf,
   type Ctx,
 } from './analysis';
-import { geo, type Geo } from './position';
+import { geo, shippable, type Geo } from './position';
 
 const AMPHIBIOUS: Record<string, number> = { japan: 4, uk: 3, usa: 4, germany: 0, ussr: 0 };
 
@@ -29,6 +29,8 @@ interface Budget {
   buy: Purchase;
   /** Where each bought land/air unit is meant to go (factory id). */
   intent: { t: UnitType; site: string }[];
+  /** Money set aside for transports (and an escort) this turn. */
+  liftReserve?: number;
 }
 
 function add(ctx: Ctx, b: Budget, t: UnitType, site?: string): boolean {
@@ -72,7 +74,21 @@ export function purchase(ctx: Ctx) {
     setPurchase(s, {});
     return;
   }
-  defenceBuys(ctx, b);
+  // The capital comes first; then money for sealift is set aside before other garrisons spend it.
+  const first = (site: string) => site === capitalOf(ctx.me) || ctx.doc.holdKey.includes(site) || (ctx.me === 'uk' && site === 'india');
+  // Sealift money comes off the top; the capital may only take it back when in real danger.
+  let reserve = liftReserve(ctx, b);
+  b.cash -= reserve;
+  defenceBuys(ctx, b, first);
+  const cap = capitalOf(ctx.me);
+  if (reserve && s.owner[cap] === ctx.me && holdChance(ctx, cap, [...teamAt(s, cap, ctx.me), ...b.intent.filter((i) => i.site === cap).map((i) => ({ t: i.t, hp: UNITS[i.t].hp }))]).hold < 0.75) {
+    b.cash += reserve;
+    reserve = 0;
+    defenceBuys(ctx, b, (site) => site === cap);
+  }
+  defenceBuys(ctx, b, (site) => !first(site));
+  b.cash += reserve;
+  b.liftReserve = reserve;
   factoryBuy(ctx, b, g);
   navalBuys(ctx, b, g);
   airBuys(ctx, b);
@@ -83,10 +99,24 @@ export function purchase(ctx: Ctx) {
 
 // ---------------------------------------------------------------------------
 
-function defenceBuys(ctx: Ctx, b: Budget) {
+/** Transports wanted beyond those we have, for powers that fight across the sea. */
+function liftWanted(ctx: Ctx): number {
+  const s = ctx.state;
+  if (!ctx.skill.navalPlanning || !AMPHIBIOUS[ctx.me]) return 0;
+  const have = unitsOf(s, ctx.me).filter((u) => u.t === 'transport').length + (s.purchased.transport ?? 0);
+  return Math.max(0, Math.round(AMPHIBIOUS[ctx.me] + income(s, ctx.me) / 25) - have);
+}
+
+function liftReserve(ctx: Ctx, b: Budget): number {
+  const want = Math.min(2, liftWanted(ctx));
+  if (!want) return 0;
+  return Math.min(Math.floor(b.cash * 0.45), want * unitCost(ctx.state, ctx.me, 'transport') + 8);
+}
+
+function defenceBuys(ctx: Ctx, b: Budget, which: (site: string) => boolean = () => true) {
   const s = ctx.state;
   const keys = keyTerritories(ctx, false);
-  const order = [...b.slots.keys()].sort((a, b2) => (keys.get(b2) ?? 0) - (keys.get(a) ?? 0));
+  const order = [...b.slots.keys()].filter(which).sort((a, b2) => (keys.get(b2) ?? 0) - (keys.get(a) ?? 0));
   for (const site of order) {
     const goal = keys.get(site);
     if (goal === undefined) continue;
@@ -178,7 +208,7 @@ function navalBuys(ctx: Ctx, b: Budget, g: Geo) {
     ([site, n]) => n > 0 && (getMap().locations[site] as Territory).seas.some((z) => !blockingShips(s, z, ctx.me).length),
   );
   if (!coastal.length) return;
-  let budget = Math.floor(b.cash * share);
+  let budget = Math.max(Math.floor(b.cash * share), b.liftReserve ?? 0);
   const mine = unitsOf(s, ctx.me);
   const warships = Object.values(s.units).filter((u) => isWarship(u.t) && (u.owner === ctx.me || ctx.friends.includes(u.owner)));
 
@@ -208,6 +238,10 @@ function navalBuys(ctx: Ctx, b: Budget, g: Geo) {
       let hold = y.hold;
       // Big gap and real money: a little more than the share.
       if (hold < 0.4) budget = Math.floor(b.cash * Math.min(0.7, share + 0.2));
+      // Keep the sealift money for transports unless the yard is too dangerous to launch them.
+      const liftYardSafe = yards.some((yy) => yy.hold >= 0.3);
+      const held = liftYardSafe && b.liftReserve ? Math.min(budget, b.liftReserve) : 0;
+      budget -= held;
       while (budget >= 8 && hold < 0.65) {
         let t: UnitType = 'destroyer';
         if (ctx.me === 'germany') t = 'submarine';
@@ -221,6 +255,7 @@ function navalBuys(ctx: Ctx, b: Budget, g: Geo) {
         hold = 1 - o.win;
       }
       y.hold = hold;
+      budget += held;
       if (added.length) ctx.notes.push(`Building ${added.length} warships to contest the sea`);
     }
   }
@@ -228,9 +263,9 @@ function navalBuys(ctx: Ctx, b: Budget, g: Geo) {
   yards.sort((x, y) => x.distToWar - y.distToWar || y.weight - x.weight);
   const yard = ctx.doc.europeFirst !== undefined ? yards.sort((x, y) => y.weight - x.weight)[0] : yards[0];
   const transports = mine.filter((u) => u.t === 'transport').length;
-  let want = Math.round(AMPHIBIOUS[ctx.me] + income(s, ctx.me) / 25);
+  let want = transports + liftWanted(ctx);
   // Troops piling up where only ships can take them to the war: build lift for them.
-  const stranded = mine.filter((u) => isLandType(u.t) && u.t !== 'aa' && (g.landFront.get(u.loc) ?? 9) >= 3);
+  const stranded = mine.filter((u) => isLandType(u.t) && u.t !== 'aa' && shippable(ctx, g, u.loc));
   let yardFor = yard;
   if (stranded.length > transports * 3 + 4) {
     want = Math.max(want, Math.min(transports + 3, Math.ceil(stranded.length / 4)));
@@ -241,7 +276,8 @@ function navalBuys(ctx: Ctx, b: Budget, g: Geo) {
   }
   let bought = 0;
   const cap = stranded.length > 20 ? 3 : 2;
-  while (transports + bought < want && budget >= 7 && bought < cap && (yardFor.hold >= 0.5 || (yardFor !== yard && yardFor.hold >= 0.3))) {
+  // With an escort bought alongside, a contested yard can still launch transports.
+  while (transports + bought < want && budget >= 7 && bought < cap && yardFor.hold >= 0.3) {
     if (!add(ctx, b, 'transport', yardFor.site)) break;
     budget -= 7;
     bought++;
@@ -285,7 +321,7 @@ function landBuys(ctx: Ctx, b: Budget, g: Geo) {
   // Troops that can only reach the war by sea: past what our ships can lift, more is waste.
   const mine = unitsOf(s, ctx.me);
   const lift = (mine.filter((u) => u.t === 'transport').length + (b.buy.transport ?? 0)) * 2;
-  const stranded = mine.filter((u) => isLandType(u.t) && u.t !== 'aa' && (g.landFront.get(u.loc) ?? 9) >= 3).length;
+  const stranded = mine.filter((u) => isLandType(u.t) && u.t !== 'aa' && shippable(ctx, g, u.loc)).length;
   if (ctx.skill.navalPlanning && stranded > lift * 3 + 6) {
     for (const [site] of b.slots) if ((g.landFront.get(site) ?? 9) >= 3) b.slots.set(site, 0);
   }

@@ -31,13 +31,14 @@ import {
   unitsOf,
   type Ctx,
 } from './analysis';
-import { geo, goalPull, type Geo } from './position';
+import { geo, goalPull, shippable, type Geo } from './position';
 
 /** Non-combat movement: fleets, ferries, defence, advance, then aircraft. */
 export function nonCombatMoves(ctx: Ctx) {
   const g = geo(ctx);
-  moveFleets(ctx, g);
+  // Transports plan first and take the warships they need as escorts; the rest of the fleet follows.
   ferry(ctx, g);
+  moveFleets(ctx, g);
   defendKeys(ctx, g);
   advance(ctx, g);
   landAircraft(ctx, g);
@@ -180,12 +181,30 @@ function ferry(ctx: Ctx, g: Geo) {
     if (tr.t !== 'transport' || ctx.used.has(tr.id) || cannotMove(s, tr) || tr.combatMoved) continue;
     if (tr.unloaded) continue;
     let cargo = cargoOf(s, tr.id);
-    const reach = new Map(destinations(s, [tr.id]));
+    let reach = new Map(destinations(s, [tr.id]));
     reach.set(tr.loc, []);
-    // Load at the start zone if empty.
+    // Empty: pick up troops here or in a zone within reach (then sail on with what is left).
     if (!cargo.length) {
-      const load = pickCargo(ctx, g, tr.loc, cargo);
-      if (load.length && loadTransport(s, tr.id, load.map((u) => u.id)).ok) cargo = cargoOf(s, tr.id);
+      let plan: { z: string; load: Unit[]; v: number } | null = null;
+      for (const z of reach.keys()) {
+        if (blockingShips(s, z, ctx.me).length) continue;
+        const load = pickCargo(ctx, g, z, []);
+        if (!load.length) continue;
+        const v = load.length * 10 - (z === tr.loc ? 0 : seaDist(tr.loc, z)) * 2 + transportSafety(ctx, z, tr) * 0.3;
+        if (!plan || v > plan.v) plan = { z, load, v };
+      }
+      if (plan) {
+        if (plan.z !== tr.loc) {
+          moveEscorts(ctx, tr, plan.z);
+          moveUnits(s, [tr.id], plan.z);
+        }
+        if (loadTransport(s, tr.id, plan.load.map((u) => u.id)).ok) {
+          cargo = cargoOf(s, tr.id);
+          for (const u of cargo) ctx.used.add(u.id);
+        }
+        reach = new Map(s.units[tr.id].moveLeft > 0 ? destinations(s, [tr.id]) : []);
+        reach.set(tr.loc, []);
+      }
     }
     if (cargo.length) {
       // Best friendly coast we can reach and unload on.
@@ -248,34 +267,43 @@ function cargoOrigins(cargo: Unit[]): string[] {
 
 const ESCORTS = new Set(['battleship', 'cruiser', 'destroyer']);
 
-/** Our surface warships sharing the transport's zone that could sail with it to `z`. */
+/** Our surface warships (not yet moved) that could reach `z` this turn to guard a transport there. */
 function escortsFor(ctx: Ctx, tr: Unit, z: string): Unit[] {
-  if (!ctx.skill.navalPlanning || z === tr.loc) return [];
+  if (!ctx.skill.navalPlanning) return [];
   const s = ctx.state;
-  const key = tr.loc;
-  let list = escortCache.get(key);
+  let list = escortCache.get('all');
   if (!list || list.ver !== s) {
     list = {
       ver: s,
       units: unitsOf(s, ctx.me)
-        .filter((u) => ESCORTS.has(u.t) && u.loc === tr.loc && !cannotMove(s, u) && !u.combatMoved && !ctx.used.has(u.id))
-        .map((u) => ({ u, reach: new Set(destinations(s, [u.id]).keys()) })),
+        .filter((u) => ESCORTS.has(u.t) && !cannotMove(s, u) && !u.combatMoved && !ctx.used.has(u.id))
+        .map((u) => ({ u, reach: new Set([u.loc, ...destinations(s, [u.id]).keys()]) })),
     };
-    escortCache.set(key, list);
+    escortCache.set('all', list);
   }
-  return list.units.filter((e) => e.u.loc === tr.loc && !ctx.used.has(e.u.id) && e.reach.has(z)).map((e) => e.u);
+  return list.units.filter((e) => !ctx.used.has(e.u.id) && e.u.loc !== z && e.reach.has(z) && s.units[e.u.id]).map((e) => e.u);
 }
 const escortCache = new Map<string, { ver: object; units: { u: Unit; reach: Set<string> }[] }>();
 
 /** Move the escorts along with the transport (only when they make the stop safer). */
 function moveEscorts(ctx: Ctx, tr: Unit, z: string) {
-  const esc = escortsFor(ctx, tr, z);
+  const esc = escortsFor(ctx, tr, z).sort((a, b) => UNITS[b.t].defense * UNITS[b.t].hp - UNITS[a.t].defense * UNITS[a.t].hp);
   if (!esc.length) return;
-  const without = transportSafety(ctx, z, tr, []);
-  const withEsc = transportSafety(ctx, z, tr, esc);
-  const left = transportSafety(ctx, tr.loc, tr, []);
-  if (withEsc <= without + 0.5 && left > -6) return;
-  for (const u of esc) if (moveUnits(ctx.state, [u.id], z).ok) ctx.used.add(u.id);
+  let v = transportSafety(ctx, z, tr, []);
+  if (v > -2) return;
+  // Send the fewest ships that make the stop safe (strongest first).
+  const chosen: Unit[] = [];
+  for (const u of esc) {
+    chosen.push(u);
+    const nv = transportSafety(ctx, z, tr, chosen);
+    if (nv <= v + 0.3 && chosen.length > 1) {
+      chosen.pop();
+      continue;
+    }
+    v = nv;
+    if (v > -2) break;
+  }
+  for (const u of chosen) if (moveUnits(ctx.state, [u.id], z).ok) ctx.used.add(u.id);
 }
 
 /** Penalty for leaving a transport where enemy ships or aircraft can sink it. */
@@ -316,8 +344,8 @@ function pickCargo(ctx: Ctx, g: Geo, zone: string, already: Unit[]): Unit[] {
         coast.includes(u.loc) &&
         !ctx.used.has(u.id) &&
         !cannotMove(s, u) &&
-        // Only ship out troops from places far from the land front.
-        (g.landFront.get(u.loc) ?? 9) >= 3,
+        // Only ship out troops from places far from the land front (or much closer to the goal by sea).
+        shippable(ctx, g, u.loc),
     )
     .sort((a, b) => UNITS[b.t].attack - UNITS[a.t].attack);
   for (const u of candidates) {
@@ -337,14 +365,14 @@ function pickupZones(ctx: Ctx, g: Geo): Map<string, number> {
   const out = new Map<string, number>();
   for (const u of unitsOf(s, ctx.me)) {
     if (!isLandType(u.t) || u.t === 'aa' || isSea(getMap(), u.loc)) continue;
-    if ((g.landFront.get(u.loc) ?? 9) < 3) continue;
+    if (!shippable(ctx, g, u.loc)) continue;
     const t = getMap().locations[u.loc];
     if (t.kind !== 'land') continue;
     for (const z of t.seas) out.set(z, (out.get(z) ?? 0) + 2);
   }
   // Factories produce more troops next turn.
   for (const t of getMap().territories) {
-    if (s.factory[t.id] && s.owner[t.id] === ctx.me && (g.landFront.get(t.id) ?? 9) >= 3)
+    if (s.factory[t.id] && s.owner[t.id] === ctx.me && shippable(ctx, g, t.id))
       for (const z of t.seas) out.set(z, (out.get(z) ?? 0) + 3);
   }
   return out;

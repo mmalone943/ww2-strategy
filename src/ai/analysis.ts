@@ -279,9 +279,12 @@ function tankPath(ctx: Ctx, from: string, to: string, enemy: Power): boolean {
     if (!(getMap().locations[m] as Territory).land.includes(to)) continue;
     const owner = s.owner[m];
     if (owner === 'neutral') continue;
+    // While we are still moving, our own uncommitted troops are not a reliable roadblock.
+    const blocks = (u: Unit) =>
+      u.loc === m && u.t !== 'factory' && (s.phase !== 'nonCombatMove' || u.owner !== ctx.me || ctx.used.has(u.id) || u.moveLeft <= 0);
     if (allied(owner, enemy)) {
-      if (!Object.values(s.units).some((u) => u.loc === m && hostile(u.owner, enemy))) return true;
-    } else if (!Object.values(s.units).some((u) => u.loc === m && u.t !== 'factory')) return true;
+      if (!Object.values(s.units).some((u) => blocks(u) && hostile(u.owner, enemy))) return true;
+    } else if (!Object.values(s.units).some(blocks)) return true;
   }
   return false;
 }

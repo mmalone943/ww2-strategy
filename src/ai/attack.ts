@@ -9,6 +9,7 @@ import {
   cost,
   holdChance,
   invalidate,
+  landDist,
   threatFrom,
   isAirType,
   isLandType,
@@ -337,7 +338,43 @@ export function combatMoves(ctx: Ctx) {
   const reserved = reserves(ctx);
   navalStrikes(ctx, reserved);
   landAttacks(ctx, reserved);
+  coverLandings(ctx);
   bombingRaids(ctx);
+}
+
+/**
+ * Transports that landed troops this turn must stay in their sea zone: send warships
+ * that have not moved to guard them, so the counter-attack does not sink the fleet of lift.
+ */
+function coverLandings(ctx: Ctx) {
+  if (!ctx.skill.navalPlanning) return;
+  const s = ctx.state;
+  const zones = new Map<string, Unit[]>();
+  for (const u of unitsOf(s, ctx.me)) {
+    if (u.t === 'transport' && u.unloaded && isSea(getMap(), u.loc)) (zones.get(u.loc) ?? zones.set(u.loc, []).get(u.loc)!).push(u);
+  }
+  const order = [...zones].sort((a, b) => b[1].length - a[1].length);
+  for (const [z, trs] of order) {
+    if (enemiesAt(s, z, ctx.me).length) continue;
+    invalidate(ctx);
+    let h = holdChance(ctx, z, teamAt(s, z, ctx.me)).hold;
+    if (h >= 0.75) continue;
+    const ships = unitsOf(s, ctx.me)
+      .filter((u) => ['battleship', 'cruiser', 'destroyer', 'carrier'].includes(u.t) && u.loc !== z && !ctx.used.has(u.id) && !cannotMove(s, u) && !u.fought)
+      .filter((u) => destinations(s, [u.id]).has(z))
+      .sort((a, b) => UNITS[b.t].defense * UNITS[b.t].hp - UNITS[a.t].defense * UNITS[a.t].hp);
+    for (const u of ships) {
+      if (h >= 0.75) break;
+      // Leave our own home waters only if they are not in danger without this ship.
+      if (moveUnits(s, [u.id], z).ok) {
+        ctx.used.add(u.id);
+        invalidate(ctx);
+        h = holdChance(ctx, z, teamAt(s, z, ctx.me)).hold;
+      }
+    }
+    if (h < 0.75) ctx.notes.push(`Landing fleet at ${getMap().locations[z].name} is exposed (${Math.round(h * 100)}% safe)`);
+    void trs;
+  }
 }
 
 function landAttacks(ctx: Ctx, reserved: Set<number>) {
@@ -351,9 +388,11 @@ function landAttacks(ctx: Ctx, reserved: Set<number>) {
     const targets = new Map<string, Unit[]>();
     for (const [id, set] of reach) {
       const u = s.units[id];
-      if (reserved.has(id) || !(isLandType(u.t) || isAirType(u.t))) continue;
+      if (!(isLandType(u.t) || isAirType(u.t))) continue;
       for (const d of set) {
         if (isSea(map, d)) continue;
+        // Garrison troops may only strike the enemy army standing right next to them.
+        if (reserved.has(id) && !(isLandType(u.t) && u.loc !== capitalOf(ctx.me) && landDist(s, u.loc, d) === 1 && enemiesAt(s, d, ctx.me).length)) continue;
         if (!hostile(s.owner[d], ctx.me) && !(s.owner[d] === 'neutral' && s.options.neutralsAttackable)) continue;
         if (s.owner[d] === 'neutral') continue; // neutrals: never worth it for the AI
         if (s.battlesFought.includes(d) || targeted.has(d)) continue;
@@ -377,7 +416,12 @@ function landAttacks(ctx: Ctx, reserved: Set<number>) {
       const units = (targets.get(t) ?? []).filter((u) => !ctx.used.has(u.id));
       if (!units.length && !lifts.length) continue;
       const bombard = bombardersAt(ctx, lifts);
-      const plan = buildPlan(ctx, t, 'land', units, lifts, bombard);
+      let plan = buildPlan(ctx, t, 'land', units, lifts, bombard);
+      // Using garrison troops is only worth it for a sure win (it removes the threat they guard against).
+      if (plan && plan.units.some((u) => reserved.has(u.id)) && (plan.odds.capture < 0.8 || !garrisonsStillHold(ctx, plan.units, reserved))) {
+        const free = units.filter((u) => !reserved.has(u.id));
+        plan = free.length || lifts.length ? buildPlan(ctx, t, 'land', free, lifts, bombard) : null;
+      }
       if ((globalThis as { AIDEBUG?: boolean }).AIDEBUG)
         console.log(`  [${ctx.me}] ${t}: ${plan ? `score ${plan.score.toFixed(1)} cap ${plan.odds.capture.toFixed(2)} aL ${plan.odds.attackerLoss.toFixed(1)} dL ${plan.odds.defenderLoss.toFixed(1)} n=${plan.units.length}+${plan.lifts.length}` : 'no plan'} (cands ${units.length}, lifts ${lifts.length})`);
       if (plan && plan.score > 0.5 && (!best || plan.score > best.score)) best = plan;
@@ -386,6 +430,18 @@ function landAttacks(ctx: Ctx, reserved: Set<number>) {
     targeted.add(best.target);
     execute(ctx, best);
   }
+}
+
+/** After garrison troops leave for an attack, each key territory they came from still holds well enough. */
+function garrisonsStillHold(ctx: Ctx, leaving: Unit[], reserved: Set<number>): boolean {
+  const s = ctx.state;
+  const keys = keyTerritories(ctx, false);
+  const froms = new Set(leaving.filter((u) => reserved.has(u.id)).map((u) => u.loc));
+  for (const loc of froms) {
+    const left = teamAt(s, loc, ctx.me).filter((u) => !leaving.includes(u));
+    if (holdChance(ctx, loc, left).hold < (keys.get(loc) ?? 0) * 0.6) return false;
+  }
+  return true;
 }
 
 function bombardersAt(ctx: Ctx, lifts: Lift[]): UnitType[] {

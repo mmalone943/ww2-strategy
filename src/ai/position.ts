@@ -17,6 +17,10 @@ export interface Geo {
   enemyCoastZones: Set<string>;
   /** Places this power wants to drive towards, with weights. */
   goals: { loc: string; w: number }[];
+  /** Powers that ship armies overseas also count sea routes towards goals. */
+  bySea: boolean;
+  /** Cache: territory -> turns to reach each goal's coast by sea (coastal territories only). */
+  seaCache: Map<string, number[]>;
 }
 
 export function geo(ctx: Ctx): Geo {
@@ -36,19 +40,24 @@ export function geo(ctx: Ctx): Geo {
     for (const z of t.seas) for (const ez of enemyCoastZones) sd = Math.min(sd, seaDist(z, ez));
     front.set(t.id, Math.min(d, sd + 1.5));
   }
-  return { landFront, front, enemyCoastZones, goals: goals(ctx) };
+  const bySea = ctx.skill.amphibious && (ctx.me === 'uk' || ctx.me === 'usa' || ctx.me === 'japan');
+  return { landFront, front, enemyCoastZones, goals: goals(ctx), bySea, seaCache: new Map() };
 }
 
 /** Main objectives: enemy capitals and doctrine targets still in enemy hands. */
 function goals(ctx: Ctx): { loc: string; w: number }[] {
   const s = ctx.state;
   const out: { loc: string; w: number }[] = [];
+  // Europe-first: weight the war against Germany over the war against Japan.
+  const ef = ctx.doc.europeFirst;
+  const theatre = (owner: string) => (ef === undefined ? 1 : owner === 'germany' ? ef / 0.5 : owner === 'japan' ? (1 - ef) / 0.5 : 1);
   for (const e of ctx.enemies) {
     const cap = capitalOf(e);
-    if (hostile(s.owner[cap], ctx.me)) out.push({ loc: cap, w: 3 * (ctx.doc.targetBias[e] ?? 1) });
+    if (hostile(s.owner[cap], ctx.me)) out.push({ loc: cap, w: 3 * (ctx.doc.targetBias[e] ?? 1) * theatre(e) });
   }
   for (const [k, v] of Object.entries(ctx.doc.targetBias)) {
-    if (getMap().locations[k]?.kind === 'land' && hostile(s.owner[k], ctx.me) && v >= 3) out.push({ loc: k, w: v / 3 });
+    const o = s.owner[k];
+    if (getMap().locations[k]?.kind === 'land' && hostile(o, ctx.me) && v >= 3) out.push({ loc: k, w: (v / 3) * theatre(o) });
   }
   return out;
 }
@@ -57,13 +66,64 @@ function goals(ctx: Ctx): { loc: string; w: number }[] {
 export function goalPull(ctx: Ctx, g: Geo, loc: string): number {
   if (!g.goals.length) return 0;
   let best = Infinity;
-  for (const { loc: t, w } of g.goals) {
-    const d = landDist(ctx.state, loc, t);
-    if (d === Infinity) continue;
+  const sea = g.bySea ? seaRoute(g, loc) : undefined;
+  g.goals.forEach(({ loc: t, w }, i) => {
+    let d = landDist(ctx.state, loc, t);
+    if (sea) d = Math.min(d, sea[i]);
+    if (d === Infinity) return;
     best = Math.min(best, d / Math.max(0.5, w));
-  }
+  });
   // No land route to any goal (an island, or cut off by neutrals): as bad as far away.
   return best === Infinity ? 12 : best;
+}
+
+/** Weighted distance to the nearest goal over land only and by sea only. */
+export function goalRoutes(ctx: Ctx, g: Geo, loc: string): { land: number; sea: number } {
+  let land = Infinity;
+  let sea = Infinity;
+  const sr = g.bySea ? seaRoute(g, loc) : undefined;
+  g.goals.forEach(({ loc: t, w }, i) => {
+    const k = Math.max(0.5, w);
+    land = Math.min(land, landDist(ctx.state, loc, t) / k);
+    if (sr) sea = Math.min(sea, sr[i] / k);
+  });
+  return { land, sea };
+}
+
+/** Land units here are better used shipped overseas than marched (far from the land front, or the sea route is clearly shorter). */
+export function shippable(ctx: Ctx, g: Geo, loc: string): boolean {
+  const lf = g.landFront.get(loc) ?? 9;
+  if (lf >= 3) return true;
+  if (lf <= 1 || !g.bySea) return false;
+  const r = goalRoutes(ctx, g, loc);
+  return r.sea + 1 < r.land;
+}
+
+/**
+ * Turns to reach each goal by ship from `loc`: walk to a coast (0 or 1 step), sail
+ * (about two zones a turn), land next to or on the goal, plus a turn for the landing.
+ */
+function seaRoute(g: Geo, loc: string): number[] {
+  const hit = g.seaCache.get(loc);
+  if (hit) return hit;
+  const map = getMap();
+  const own = (map.locations[loc] as Territory).seas ?? [];
+  const starts: { z: string; extra: number }[] = own.map((z) => ({ z, extra: 0 }));
+  if (!own.length) for (const n of (map.locations[loc] as Territory).land ?? []) for (const z of (map.locations[n] as Territory).seas ?? []) starts.push({ z, extra: 1 });
+  const out = g.goals.map(({ loc: goal }) => {
+    const gt = map.locations[goal] as Territory;
+    const targets: { z: string; extra: number }[] = (gt.seas ?? []).map((z) => ({ z, extra: 0 }));
+    for (const n of gt.land ?? []) for (const z of (map.locations[n] as Territory).seas ?? []) targets.push({ z, extra: 1 });
+    let best = Infinity;
+    for (const a of starts) for (const b of targets) {
+      const sd = seaDist(a.z, b.z);
+      if (sd === Infinity) continue;
+      best = Math.min(best, a.extra + b.extra + 2 + Math.ceil(sd / 2));
+    }
+    return best;
+  });
+  g.seaCache.set(loc, out);
+  return out;
 }
 
 /** Friendly territory a unit can land in (no enemies). */
