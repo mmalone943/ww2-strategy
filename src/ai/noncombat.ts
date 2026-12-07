@@ -39,6 +39,7 @@ export function nonCombatMoves(ctx: Ctx) {
   const g = geo(ctx);
   // Transports plan first and take the warships they need as escorts; the rest of the fleet follows.
   ferry(ctx, g);
+  guardTransports(ctx);
   moveFleets(ctx, g);
   defendKeys(ctx, g);
   advance(ctx, g);
@@ -388,6 +389,60 @@ function moveEscorts(ctx: Ctx, tr: Unit, z: string) {
     if (v > -2) break;
   }
   for (const u of chosen) if (moveUnits(ctx.state, [u.id], z).ok) ctx.used.add(u.id);
+}
+
+/**
+ * After the transports have moved: make every zone holding our transports safe. Keep the
+ * warships already there that are needed, bring in others that have not moved, and failing
+ * that, move transports that still can to the safest zone in reach.
+ */
+function guardTransports(ctx: Ctx) {
+  if (!ctx.skill.navalPlanning) return;
+  const s = ctx.state;
+  const GOAL = 0.8;
+  const zones = new Set(unitsOf(s, ctx.me).filter((u) => u.t === 'transport' && isSea(getMap(), u.loc)).map((u) => u.loc));
+  const byStrength = (a: Unit, b: Unit) => UNITS[b.t].defense * UNITS[b.t].hp - UNITS[a.t].defense * UNITS[a.t].hp;
+  for (const z of zones) {
+    let h = holdChance(ctx, z, teamAt(s, z, ctx.me)).hold;
+    if (!holdChance(ctx, z, teamAt(s, z, ctx.me)).threat.length) continue;
+    // Keep (strongest first) the warships already here that the transports need.
+    const present = unitsOf(s, ctx.me).filter((u) => u.loc === z && isWarship(u.t) && u.t !== 'transport' && !ctx.used.has(u.id)).sort(byStrength);
+    const others = teamAt(s, z, ctx.me).filter((u) => !present.includes(u));
+    const kept: Unit[] = [];
+    for (const u of present) {
+      if (holdChance(ctx, z, [...others, ...kept]).hold >= GOAL) break;
+      kept.push(u);
+      ctx.used.add(u.id);
+    }
+    h = holdChance(ctx, z, teamAt(s, z, ctx.me)).hold;
+    if (h >= GOAL) continue;
+    // Bring in warships that have not moved, if together they make the zone safe enough.
+    const helpers = unitsOf(s, ctx.me)
+      .filter((u) => isWarship(u.t) && u.t !== 'transport' && u.loc !== z && !ctx.used.has(u.id) && !cannotMove(s, u) && destinations(s, [u.id]).has(z))
+      .sort(byStrength);
+    const chosen: Unit[] = [];
+    for (const u of helpers) {
+      if (holdChance(ctx, z, [...teamAt(s, z, ctx.me), ...chosen]).hold >= GOAL) break;
+      chosen.push(u);
+    }
+    const withHelp = holdChance(ctx, z, [...teamAt(s, z, ctx.me), ...chosen]).hold;
+    if (chosen.length && withHelp >= Math.max(0.6, h + 0.2)) {
+      for (const u of chosen) if (moveUnits(s, [u.id], z).ok) ctx.used.add(u.id);
+      continue;
+    }
+    // Still exposed: transports that can still move go to the safest zone in reach.
+    for (const tr of unitsOf(s, ctx.me).filter((u) => u.t === 'transport' && u.loc === z && !cannotMove(s, u) && !u.unloaded && !u.combatMoved && u.moveLeft > 0)) {
+      let best = { z, h: holdChance(ctx, z, teamAt(s, z, ctx.me)).hold };
+      for (const d of destinations(s, [tr.id]).keys()) {
+        if (blockingShips(s, d, ctx.me).length) continue;
+        const hd = holdChance(ctx, d, [...teamAt(s, d, ctx.me), tr]).hold;
+        if (hd > best.h + 0.2) best = { z: d, h: hd };
+      }
+      if (best.z !== z) moveUnits(s, [tr.id], best.z);
+      ctx.used.add(tr.id);
+    }
+  }
+  invalidate(ctx);
 }
 
 /** Penalty for leaving a transport where enemy ships or aircraft can sink it. */
