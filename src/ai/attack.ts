@@ -449,7 +449,7 @@ function landAttacks(ctx: Ctx, reserved: Set<number>) {
       for (const d of set) {
         if (isSea(map, d)) continue;
         // Garrison troops may only strike the enemy army standing right next to them.
-        if (reserved.has(id) && d !== ctx.endgame && !(isLandType(u.t) && u.loc !== capitalOf(ctx.me) && landDist(s, u.loc, d) === 1 && enemiesAt(s, d, ctx.me).length)) continue;
+        if (reserved.has(id) && d !== ctx.endgame && !(isLandType(u.t) && u.loc !== capitalOf(ctx.me) && landDist(s, u.loc, d) === 1)) continue;
         if (!hostile(s.owner[d], ctx.me) && !(s.owner[d] === 'neutral' && s.options.neutralsAttackable)) continue;
         if (s.owner[d] === 'neutral') continue; // neutrals: never worth it for the AI
         if (s.battlesFought.includes(d) || targeted.has(d)) continue;
@@ -476,7 +476,7 @@ function landAttacks(ctx: Ctx, reserved: Set<number>) {
       const bombard = bombardersAt(ctx, lifts);
       let plan = buildPlan(ctx, t, 'land', units, lifts, bombard);
       // Using garrison troops is only worth it for a sure win (it removes the threat they guard against).
-      if (plan && t !== ctx.endgame && plan.units.some((u) => reserved.has(u.id)) && (plan.odds.capture < 0.8 || !garrisonsStillHold(ctx, plan.units, reserved))) {
+      if (plan && t !== ctx.endgame && plan.units.some((u) => reserved.has(u.id)) && (plan.odds.capture < 0.8 || !garrisonsStillHold(ctx, plan.units, reserved, t))) {
         const free = units.filter((u) => !reserved.has(u.id));
         plan = free.length || lifts.length ? buildPlan(ctx, t, 'land', free, lifts, bombard) : null;
       }
@@ -492,13 +492,20 @@ function landAttacks(ctx: Ctx, reserved: Set<number>) {
 }
 
 /** After garrison troops leave for an attack, each key territory they came from still holds well enough. */
-function garrisonsStillHold(ctx: Ctx, leaving: Unit[], reserved: Set<number>): boolean {
+function garrisonsStillHold(ctx: Ctx, leaving: Unit[], reserved: Set<number>, target: string): boolean {
   const s = ctx.state;
   const keys = keyTerritories(ctx, false);
   const froms = new Set(leaving.filter((u) => reserved.has(u.id)).map((u) => u.loc));
+  // The enemies we are about to destroy no longer threaten anyone.
+  const exclude = new Set(enemiesAt(s, target, ctx.me).map((u) => u.id));
   for (const loc of froms) {
     const left = teamAt(s, loc, ctx.me).filter((u) => !leaving.includes(u));
-    if (holdChance(ctx, loc, left).hold < (keys.get(loc) ?? 0) * 0.6) return false;
+    const goal = keys.get(loc) ?? 0;
+    if (loc === capitalOf(ctx.me)) {
+      // The capital spares troops only if it stays as safe as it is now (or safe enough).
+      const now = holdChance(ctx, loc, teamAt(s, loc, ctx.me)).hold;
+      if (holdChance(ctx, loc, left, { exclude }).hold < Math.min(goal, now) - 0.02) return false;
+    } else if (holdChance(ctx, loc, left).hold < goal * 0.6) return false;
   }
   return true;
 }
