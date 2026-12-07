@@ -10,7 +10,7 @@ import {
   moveUnits,
   unloadTransport,
 } from '../engine/movement';
-import { allied, hostile } from '../engine/powers';
+import { allied, hostile, TEAM } from '../engine/powers';
 import { blockingShips, capitalOf, type Unit } from '../engine/state';
 import { strandedAircraft } from '../engine/turn';
 import { UNITS } from '../engine/units';
@@ -520,7 +520,12 @@ function defendKeys(ctx: Ctx, g: Geo) {
     // Give up only when it is truly hopeless; never the capital, and the doctrine's key lands only in extremis.
     const isCity = !!(getMap().locations[loc] as { city?: boolean }).city;
     const stubborn = isCity || ctx.doc.holdKey.includes(loc) || (ctx.me === 'uk' && loc === 'india');
-    if (!isCapital && possible < (stubborn ? 0.08 : 0.2) && !worthStanding(ctx, loc, [...here, ...movers, ...air], stubborn ? 0.45 : 0.6)) continue;
+    if (!isCapital && possible < (stubborn ? 0.08 : 0.2) && !worthStanding(ctx, loc, [...here, ...movers, ...air], stubborn ? 0.45 : 0.6)) {
+      // A key city we cannot hold is still not handed over empty: the troops already there stay
+      // if they make the enemy pay for it (and keep it from walking in with a token force).
+      if (stubborn && s.factory[loc] && worthStanding(ctx, loc, here, 0.3)) pinMinimal(ctx, loc, 1);
+      continue;
+    }
     for (const u of movers) {
       if (h.hold >= goal) break;
       if (moveUnits(s, [u.id], loc).ok) {
@@ -641,6 +646,12 @@ function spotValue(ctx: Ctx, g: Geo, loc: string, grp: Unit[]): number {
     const h = holdChance(ctx, loc, stack).hold;
     // Standing where we will be destroyed for little is bad.
     v -= (1 - h) * listValue(grp) * (ctx.skill.counterAttacks ? 0.9 : 0.3);
+  }
+  // Troops waiting for ships wait where ships call: by our factories or our transports.
+  if (g.bySea && TEAM[ctx.me] === 'allies' && shippable(ctx, g, loc)) {
+    const t = getMap().locations[loc] as { seas?: string[] };
+    const ships = (t.seas ?? []).some((z) => unitsOf(s, ctx.me).some((u) => u.t === 'transport' && u.loc === z));
+    if ((s.factory[loc] && s.owner[loc] === ctx.me) || ships) v += 3 * grp.length;
   }
   if (grp[0].loc === loc) v += 0.3; // inertia
   return v;
