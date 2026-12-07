@@ -82,7 +82,7 @@ export const START_FORCES: Record<Power, Record<string, Force>> = {
     levant: { infantry: 1 },
     iraq: { infantry: 1 },
     persia: { infantry: 1 },
-    india: { infantry: 5, artillery: 1, fighter: 1, aa: 1 },
+    india: { infantry: 7, artillery: 2, fighter: 1, aa: 1 },
     burma: { infantry: 1 },
     east_australia: { infantry: 2, fighter: 1 },
     west_australia: { infantry: 1 },
