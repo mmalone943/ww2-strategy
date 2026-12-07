@@ -448,7 +448,7 @@ function landAttacks(ctx: Ctx, reserved: Set<number>) {
       if (!(isLandType(u.t) || isAirType(u.t))) continue;
       for (const d of set) {
         if (isSea(map, d)) continue;
-        // Garrison troops may only strike the enemy army standing right next to them.
+        // Garrison troops (not the capital's) may only strike enemy land right next to them.
         if (reserved.has(id) && d !== ctx.endgame && !(isLandType(u.t) && u.loc !== capitalOf(ctx.me) && landDist(s, u.loc, d) === 1)) continue;
         if (!hostile(s.owner[d], ctx.me) && !(s.owner[d] === 'neutral' && s.options.neutralsAttackable)) continue;
         if (s.owner[d] === 'neutral') continue; // neutrals: never worth it for the AI
