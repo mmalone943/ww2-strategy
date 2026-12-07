@@ -48,6 +48,7 @@ export function geo(ctx: Ctx): Geo {
 function goals(ctx: Ctx): { loc: string; w: number }[] {
   const s = ctx.state;
   const out: { loc: string; w: number }[] = [];
+  const cap = capitalOf(ctx.me);
   // Europe-first: weight the war against Germany over the war against Japan.
   const ef = ctx.doc.europeFirst;
   const theatre = (owner: string) => (ef === undefined ? 1 : owner === 'germany' ? ef / 0.5 : owner === 'japan' ? (1 - ef) / 0.5 : 1);
@@ -59,10 +60,11 @@ function goals(ctx: Ctx): { loc: string; w: number }[] {
     const o = s.owner[k];
     if (getMap().locations[k]?.kind === 'land' && hostile(o, ctx.me) && v >= 3) out.push({ loc: k, w: (v / 3) * theatre(o) });
   }
+  // Endgame against an island capital: march on the staging coasts troops will sail from.
+  const bySea = ctx.skill.amphibious && (ctx.me === 'uk' || ctx.me === 'usa' || ctx.me === 'japan');
+  if (ctx.endgame && bySea && landDist(s, cap, ctx.endgame) === Infinity) for (const st of stagingLands(ctx)) out.push({ loc: st, w: 3 });
   // A power that cannot reach any goal over land (say the last enemy capital is an island)
   // and does not ship armies would otherwise stand still: aim at enemy land it can reach.
-  const bySea = ctx.skill.amphibious && (ctx.me === 'uk' || ctx.me === 'usa' || ctx.me === 'japan');
-  const cap = capitalOf(ctx.me);
   const home = allied(s.owner[cap], ctx.me) ? cap : undefined;
   if (!bySea && home && !out.some((g) => landDist(s, home, g.loc) < Infinity)) {
     for (const t of getMap().territories) {
@@ -73,6 +75,31 @@ function goals(ctx: Ctx): { loc: string; w: number }[] {
     }
   }
   return out;
+}
+
+const stagingCache = new WeakMap<object, { key: string; set: Set<string> }>();
+
+/**
+ * Endgame: friendly coastal land from which a transport can load troops and reach the last
+ * enemy capital's coast in the same turn (one sea zone away, or two if there is nothing closer).
+ */
+export function stagingLands(ctx: Ctx): Set<string> {
+  const s = ctx.state;
+  if (!ctx.endgame) return new Set();
+  const key = ctx.me + ':' + Object.entries(s.owner).filter(([, o]) => allied(o, ctx.me)).length;
+  const hit = stagingCache.get(s);
+  if (hit && hit.key === key) return hit.set;
+  const coast = (getMap().locations[ctx.endgame] as Territory).seas ?? [];
+  const pick = (r: number) =>
+    new Set(
+      getMap()
+        .territories.filter((t) => t.id !== ctx.endgame && allied(s.owner[t.id], ctx.me) && t.seas.some((z) => coast.some((c) => seaDist(z, c) <= r)))
+        .map((t) => t.id),
+    );
+  let set = coast.length ? pick(1) : new Set<string>();
+  if (coast.length && !set.size) set = pick(2);
+  stagingCache.set(s, { key, set });
+  return set;
 }
 
 /** Distance from a territory to the nearest goal, weighted (lower = closer to what matters). */

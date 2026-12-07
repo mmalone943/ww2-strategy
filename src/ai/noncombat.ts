@@ -32,7 +32,7 @@ import {
   unitsOf,
   type Ctx,
 } from './analysis';
-import { geo, goalPull, shippable, type Geo } from './position';
+import { geo, goalPull, shippable, stagingLands, type Geo } from './position';
 
 /** Non-combat movement: fleets, ferries, defence, advance, then aircraft. */
 export function nonCombatMoves(ctx: Ctx) {
@@ -188,6 +188,8 @@ function dropValue(ctx: Ctx, g: Geo, loc: string): number {
     const h = holdChance(ctx, loc, teamAt(s, loc, ctx.me));
     v += (1 - h.hold) * 8;
   }
+  // Endgame: troops gather on the coasts the assault on the last capital sails from.
+  if (stagingLands(ctx).has(loc)) v += 15;
   return v;
 }
 
@@ -252,7 +254,7 @@ function ferry(ctx: Ctx, g: Geo) {
       continue;
     }
     // Empty: head for troops waiting on a coast.
-    const pickups = pickupZones(ctx, g);
+    const pickups = pickupZones(ctx, g, tr);
     sailToward(ctx, tr, reach, (z) => {
       let v = -Infinity;
       for (const [pz, w] of pickups) v = Math.max(v, w - seaDist(z, pz) * 3);
@@ -273,7 +275,13 @@ function bestDropZones(ctx: Ctx, g: Geo): Set<string> {
   const out = new Set(drops.flatMap((d) => d.t.seas));
   const assault = assaultZones(ctx);
   for (const z of assault) out.add(z);
-  // Endgame: loaded transports wait with the fleet at the rally point.
+  // Endgame: loaded transports head for the staging coasts (failing that, the fleet's rally point).
+  const staged = stagingLands(ctx);
+  if (staged.size) {
+    const zones = new Set<string>(assault);
+    for (const l of staged) for (const z of (getMap().locations[l] as { seas: string[] }).seas) zones.add(z);
+    return zones;
+  }
   if (ctx.endgame && !assault.length) {
     const r = rallyZone(ctx);
     if (r) return new Set([r]);
@@ -411,6 +419,7 @@ function pickCargo(ctx: Ctx, g: Geo, zone: string, already: Unit[]): Unit[] {
   const s = ctx.state;
   const coast = (getMap().locations[zone] as { coast: string[] }).coast;
   const keys = keyTerritories(ctx, false);
+  const staged = stagingLands(ctx);
   const out: Unit[] = [];
   const candidates = unitsOf(s, ctx.me)
     .filter(
@@ -420,6 +429,8 @@ function pickCargo(ctx: Ctx, g: Geo, zone: string, already: Unit[]): Unit[] {
         coast.includes(u.loc) &&
         !ctx.used.has(u.id) &&
         !cannotMove(s, u) &&
+        // Endgame: troops already staged wait ashore for the assault.
+        !staged.has(u.loc) &&
         // Only ship out troops from places far from the land front (or much closer to the goal by sea).
         shippable(ctx, g, u.loc),
     )
@@ -436,11 +447,12 @@ function pickCargo(ctx: Ctx, g: Geo, zone: string, already: Unit[]): Unit[] {
   return out;
 }
 
-function pickupZones(ctx: Ctx, g: Geo): Map<string, number> {
+function pickupZones(ctx: Ctx, g: Geo, self?: Unit): Map<string, number> {
   const s = ctx.state;
   const out = new Map<string, number>();
+  const staged = stagingLands(ctx);
   for (const u of unitsOf(s, ctx.me)) {
-    if (!isLandType(u.t) || u.t === 'aa' || isSea(getMap(), u.loc)) continue;
+    if (!isLandType(u.t) || u.t === 'aa' || isSea(getMap(), u.loc) || staged.has(u.loc)) continue;
     if (!shippable(ctx, g, u.loc)) continue;
     const t = getMap().locations[u.loc];
     if (t.kind !== 'land') continue;
@@ -450,6 +462,17 @@ function pickupZones(ctx: Ctx, g: Geo): Map<string, number> {
   for (const t of getMap().territories) {
     if (s.factory[t.id] && s.owner[t.id] === ctx.me && shippable(ctx, g, t.id))
       for (const z of t.seas) out.set(z, (out.get(z) ?? 0) + 3);
+  }
+  // Endgame: empty transports also wait beside staged troops, enough to lift them all at once.
+  if (staged.size) {
+    for (const loc of staged) {
+      const troops = unitsOf(s, ctx.me).filter((u) => u.loc === loc && isLandType(u.t) && u.t !== 'aa').length;
+      if (!troops) continue;
+      for (const z of (getMap().locations[loc] as { seas: string[] }).seas) {
+        const lift = unitsOf(s, ctx.me).filter((u) => u.t === 'transport' && u.loc === z && u.id !== self?.id).length * 2;
+        out.set(z, (out.get(z) ?? 0) + Math.max(0, troops - lift) * 2);
+      }
+    }
   }
   // Endgame: troops near the last enemy capital matter; those on the far side of the world hardly.
   if (ctx.endgame) {

@@ -2,7 +2,7 @@ import { setStrategicBombing } from '../engine/battle';
 import { getMap, isSea, type Territory } from '../engine/map/graph';
 import { cannotMove, cargoOf, destinations, fitsTransport, loadTransport, moveUnits, unloadTransport } from '../engine/movement';
 import { allied, hostile, isPower, TURN_ORDER, type Power } from '../engine/powers';
-import { blockingShips, capitalOf, enemiesAt, type GameState, type Unit } from '../engine/state';
+import { blockingShips, capitalOf, enemiesAt, income, type GameState, type Unit } from '../engine/state';
 import { BOMBARDERS, UNITS, type UnitType } from '../engine/units';
 import {
   airDist,
@@ -25,6 +25,7 @@ import {
   type Ctx,
 } from './analysis';
 import type { Odds } from './odds';
+import { stagingLands } from './position';
 
 /** A transport run: load (unless already loaded), sail, land troops. */
 export interface Lift {
@@ -158,14 +159,15 @@ function counterCost(ctx: Ctx, loc: string, kind: 'land' | 'sea', survivors: Uni
 }
 
 /** Allies who move after us and before any enemy does (e.g. the US right after the UK). */
-export function followers(ctx: Ctx): Power[] {
+export function followers(ctx: Ctx, before?: Power): Power[] {
   const out: Power[] = [];
   const i = TURN_ORDER.indexOf(ctx.me);
   for (let k = 1; k < TURN_ORDER.length; k++) {
     const p = TURN_ORDER[(i + k) % TURN_ORDER.length];
-    // A beaten enemy (no territory left) takes no turn and does not break the chain.
+    // A beaten enemy (no territory left) takes no turn and does not break the chain. With
+    // `before` given (the defender of an island capital), only that enemy's turn breaks it.
     if (!ctx.friends.includes(p)) {
-      if (!ctx.enemies.includes(p)) continue;
+      if (!ctx.enemies.includes(p) || (before && p !== before)) continue;
       break;
     }
     out.push(p);
@@ -182,7 +184,8 @@ export function allyFollowUp(ctx: Ctx, target: string): Unit[] {
   const s = ctx.state;
   const coast = new Set(coastOf(target));
   const out: Unit[] = [];
-  for (const f of followers(ctx)) {
+  const defender = target === ctx.endgame ? (s.owner[target] as Power) : undefined;
+  for (const f of followers(ctx, defender)) {
     const mine = unitsOf(s, f);
     for (const u of mine) {
       if (isLandType(u.t) && u.t !== 'aa' && !isSea(getMap(), u.loc) && landDist(s, u.loc, target) === 1) out.push(u);
@@ -446,7 +449,7 @@ function landAttacks(ctx: Ctx, reserved: Set<number>) {
       for (const d of set) {
         if (isSea(map, d)) continue;
         // Garrison troops may only strike the enemy army standing right next to them.
-        if (reserved.has(id) && !(isLandType(u.t) && u.loc !== capitalOf(ctx.me) && landDist(s, u.loc, d) === 1 && enemiesAt(s, d, ctx.me).length)) continue;
+        if (reserved.has(id) && d !== ctx.endgame && !(isLandType(u.t) && u.loc !== capitalOf(ctx.me) && landDist(s, u.loc, d) === 1 && enemiesAt(s, d, ctx.me).length)) continue;
         if (!hostile(s.owner[d], ctx.me) && !(s.owner[d] === 'neutral' && s.options.neutralsAttackable)) continue;
         if (s.owner[d] === 'neutral') continue; // neutrals: never worth it for the AI
         if (s.battlesFought.includes(d) || targeted.has(d)) continue;
@@ -466,19 +469,20 @@ function landAttacks(ctx: Ctx, reserved: Set<number>) {
       .slice(0, ctx.skill.breadth);
     let best: Plan | null = null;
     for (const { t } of ranked) {
-      const lifts = ctx.skill.amphibious ? liftsFor(ctx, t, reserved) : [];
+      // Taking the last enemy capital ends the war: garrisons may join that assault.
+      const lifts = ctx.skill.amphibious ? liftsFor(ctx, t, t === ctx.endgame ? new Set() : reserved) : [];
       const units = (targets.get(t) ?? []).filter((u) => !ctx.used.has(u.id));
       if (!units.length && !lifts.length) continue;
       const bombard = bombardersAt(ctx, lifts);
       let plan = buildPlan(ctx, t, 'land', units, lifts, bombard);
       // Using garrison troops is only worth it for a sure win (it removes the threat they guard against).
-      if (plan && plan.units.some((u) => reserved.has(u.id)) && (plan.odds.capture < 0.8 || !garrisonsStillHold(ctx, plan.units, reserved))) {
+      if (plan && t !== ctx.endgame && plan.units.some((u) => reserved.has(u.id)) && (plan.odds.capture < 0.8 || !garrisonsStillHold(ctx, plan.units, reserved))) {
         const free = units.filter((u) => !reserved.has(u.id));
         plan = free.length || lifts.length ? buildPlan(ctx, t, 'land', free, lifts, bombard) : null;
       }
       if ((globalThis as { AIDEBUG?: boolean }).AIDEBUG)
         console.log(`  [${ctx.me}] ${t}: ${plan ? `score ${plan.score.toFixed(1)} cap ${plan.odds.capture.toFixed(2)} aL ${plan.odds.attackerLoss.toFixed(1)} dL ${plan.odds.defenderLoss.toFixed(1)} n=${plan.units.length}+${plan.lifts.length}` : 'no plan'} (cands ${units.length}, lifts ${lifts.length})`);
-      if (!plan && t === ctx.endgame) plan = jointAssault(ctx, t, units, lifts, bombard);
+      if (!plan && t === ctx.endgame) plan = jointAssault(ctx, t, units, lifts, bombard) ?? airStrike(ctx, t, units);
       if (plan && plan.score > 0.5 && (!best || plan.score > best.score)) best = plan;
     }
     if (!best) break;
@@ -504,7 +508,7 @@ function garrisonsStillHold(ctx: Ctx, leaving: Unit[], reserved: Set<number>): b
  * our own, when the ally who moves right after us can then finish the job before the enemy moves.
  */
 function jointAssault(ctx: Ctx, target: string, units: Unit[], lifts: Lift[], bombard: UnitType[]): Plan | null {
-  if (!followers(ctx).length || ctx.skill.alliance !== 'full') return null;
+  if (!followers(ctx, ctx.state.owner[target] as Power).length || ctx.skill.alliance !== 'full') return null;
   const s = ctx.state;
   const defenders = enemiesAt(s, target, ctx.me).filter((u) => u.on === undefined && u.t !== 'factory');
   if (!defenders.length) return null;
@@ -515,10 +519,48 @@ function jointAssault(ctx: Ctx, target: string, units: Unit[], lifts: Lift[], bo
   const ours = odds(ctx, 'land', force, defenders, ctx.me, dp, bomb);
   const follow = allyFollowUp(ctx, target);
   const together = odds(ctx, 'land', [...force, ...follow], defenders, ctx.me, dp, bomb);
+  if ((globalThis as { AIDEBUG?: boolean }).AIDEBUG)
+    console.log(`  [${ctx.me}] joint on ${target}: def ${defenders.length} ours ${force.length} follow ${follow.length} cap ${together.capture.toFixed(2)} ourKill ${ours.defenderLoss.toFixed(1)}`);
   // Worth it only if together we very likely take it, and our blow is a real part of that.
-  if (together.capture < 0.7 || ours.defenderLoss < defenders.length * 0.3) return null;
+  if (together.capture < 0.7 || ours.defenderLoss < defenders.length * 0.15) {
+    if (!ctx.notes.some((n) => n.startsWith('Massing')))
+      ctx.notes.push(`Massing forces for the assault on ${getMap().locations[target].name}: ${force.length + follow.length} ready against ${defenders.length} defenders`);
+    return null;
+  }
   ctx.notes.push(`Opening the joint assault on ${getMap().locations[target].name} for our allies to finish`);
   return { target, kind: 'land', units, lifts, bombard: bomb, odds: ours, score: territoryValue(ctx, target) * together.capture };
+}
+
+/**
+ * Endgame siege: when no landing can take the last enemy capital this turn, aircraft destroy
+ * its garrison, provided allied troops stand ready to land before the defender can rebuild.
+ */
+function airStrike(ctx: Ctx, target: string, units: Unit[]): Plan | null {
+  const s = ctx.state;
+  const air = units.filter((u) => isAirType(u.t));
+  if (air.length < 4) return null;
+  const defenders = enemiesAt(s, target, ctx.me).filter((u) => u.on === undefined && u.t !== 'factory');
+  if (!defenders.length) return null;
+  const owner = s.owner[target] as Power;
+  const o = odds(ctx, 'land', air, defenders, ctx.me, defenderPower(s, target, defenders));
+  if (o.win < 0.6 || o.defenderLoss * ctx.attrition < o.attackerLoss) return null;
+  // What the defender can put back in one turn (troops bought, plus a few ferried home),
+  // against allied troops poised to land: staged on nearby coasts or already at sea close by.
+  const rebuild = Math.ceil(income(s, owner) / 3) + 3;
+  const coast = new Set(coastOf(target));
+  const staged = stagingLands(ctx);
+  let poised = 0;
+  for (const u of Object.values(s.units)) {
+    // Only powers that ship troops can land them (transports carry their owner's troops).
+    if (!allied(u.owner, ctx.me) || (u.owner !== 'uk' && u.owner !== 'usa') || !isLandType(u.t) || u.t === 'aa') continue;
+    if (staged.has(u.loc)) poised++;
+    else if (u.on !== undefined && [...coast].some((z) => seaDist(u.loc, z) <= 2)) poised++;
+  }
+  if ((globalThis as { AIDEBUG?: boolean }).AIDEBUG)
+    console.log(`  [${ctx.me}] air strike on ${target}: air ${air.length} def ${defenders.length} win ${o.win.toFixed(2)} poised ${poised} rebuild ${rebuild}`);
+  if (poised < rebuild * 2.5) return null;
+  ctx.notes.push(`Air strike to wipe out the garrison of ${getMap().locations[target].name} before the landings`);
+  return { target, kind: 'land', units: air, lifts: [], bombard: [], odds: o, score: o.defenderLoss * ctx.attrition - o.attackerLoss + 5 };
 }
 
 function bombardersAt(ctx: Ctx, lifts: Lift[]): UnitType[] {
@@ -625,9 +667,9 @@ export function retreatPolicy(ctx: Ctx, loc: string) {
   return (r: { round: number; attackers: readonly { t: UnitType; hp: number }[]; defenders: readonly { t: UnitType; hp: number }[] }) => {
     const o = odds(ctx, kind, [...r.attackers], [...r.defenders], ctx.me, dp);
     const success = kind === 'land' ? o.capture : o.win;
-    const ev = success * value + o.defenderLoss - o.attackerLoss;
+    const ev = success * value + o.defenderLoss * ctx.attrition - o.attackerLoss;
     // A joint assault on the last enemy capital fights to the end: every defender we kill helps the ally after us.
-    if (loc === ctx.endgame && followers(ctx).length && ctx.skill.alliance === 'full') return false;
+    if (loc === ctx.endgame && followers(ctx, ctx.state.owner[loc] as Power).length && ctx.skill.alliance === 'full') return false;
     return success < 0.35 && ev < 0;
   };
 }
