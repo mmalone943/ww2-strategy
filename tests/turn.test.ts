@@ -207,7 +207,7 @@ describe('turn sequence', () => {
   });
 
   it('the Axis win by holding enough victory cities at the end of a round', () => {
-    const s = newGame();
+    const s = newGame({ axisCitiesToWin: 13 });
     for (const c of ['moscow', 'leningrad', 'stalingrad', 'egypt']) occupy(s, c, 'germany');
     expect(victoryCities(s).axis.length).toBe(13);
     for (let i = 0; i < 5 * 6 && !s.winner; i++) endPhase(s);
