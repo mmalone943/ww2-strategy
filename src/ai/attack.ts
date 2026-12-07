@@ -2,7 +2,7 @@ import { setStrategicBombing } from '../engine/battle';
 import { getMap, isSea, type Territory } from '../engine/map/graph';
 import { cannotMove, cargoOf, destinations, fitsTransport, loadTransport, moveUnits, unloadTransport } from '../engine/movement';
 import { allied, hostile, isPower, type Power } from '../engine/powers';
-import { blockingShips, enemiesAt, type GameState, type Unit } from '../engine/state';
+import { blockingShips, capitalOf, enemiesAt, type GameState, type Unit } from '../engine/state';
 import { BOMBARDERS, UNITS, type UnitType } from '../engine/units';
 import {
   coastOf,
@@ -76,6 +76,9 @@ export function reserves(ctx: Ctx): Set<number> {
     const mine = teamAt(s, loc, ctx.me);
     const all = holdChance(ctx, loc, mine);
     if (!all.threat.length) continue;
+    // Far short of the goal even with everyone: sitting still only delays the loss. Outside
+    // the capital, those troops do more good striking first (non-combat moves reinforce later).
+    if (all.hold < goal * 0.6 && loc !== capitalOf(ctx.me)) continue;
     // Keep the best defenders per cost until the goal is met (or everyone, if it cannot be).
     const sorted = [...mine].sort((a, b) => defenseRank(b) - defenseRank(a));
     const keep: Unit[] = [];

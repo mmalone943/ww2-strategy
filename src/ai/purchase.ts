@@ -228,14 +228,25 @@ function navalBuys(ctx: Ctx, b: Budget, g: Geo) {
   yards.sort((x, y) => x.distToWar - y.distToWar || y.weight - x.weight);
   const yard = ctx.doc.europeFirst !== undefined ? yards.sort((x, y) => y.weight - x.weight)[0] : yards[0];
   const transports = mine.filter((u) => u.t === 'transport').length;
-  const want = Math.round(AMPHIBIOUS[ctx.me] + income(s, ctx.me) / 25);
+  let want = Math.round(AMPHIBIOUS[ctx.me] + income(s, ctx.me) / 25);
+  // Troops piling up where only ships can take them to the war: build lift for them.
+  const stranded = mine.filter((u) => isLandType(u.t) && u.t !== 'aa' && (g.landFront.get(u.loc) ?? 9) >= 3);
+  let yardFor = yard;
+  if (stranded.length > transports * 3 + 4) {
+    want = Math.max(want, Math.min(transports + 3, Math.ceil(stranded.length / 4)));
+    const count = (z: string) => stranded.filter((u) => (getMap().locations[u.loc] as Territory).seas?.includes(z)).length;
+    const busiest = [...yards].sort((x, y) => count(y.zone) - count(x.zone))[0];
+    if (busiest && count(busiest.zone) >= 6) yardFor = busiest;
+    if (yardFor.hold < 0.5) budget = Math.max(budget, Math.floor(b.cash * 0.5));
+  }
   let bought = 0;
-  while (transports + bought < want && budget >= 7 && bought < 2 && yard.hold >= 0.5) {
-    if (!add(ctx, b, 'transport', yard.site)) break;
+  const cap = stranded.length > 20 ? 3 : 2;
+  while (transports + bought < want && budget >= 7 && bought < cap && (yardFor.hold >= 0.5 || (yardFor !== yard && yardFor.hold >= 0.3))) {
+    if (!add(ctx, b, 'transport', yardFor.site)) break;
     budget -= 7;
     bought++;
   }
-  if (bought && budget >= 8 && yard.ours.length < 2) add(ctx, b, 'destroyer', yard.site);
+  if (bought && budget >= 8 && (yardFor.ours.length < 2 || yardFor.hold < 0.6)) add(ctx, b, 'destroyer', yardFor.site);
 }
 
 function minTo(z: string, set: Set<string>): number {
@@ -271,6 +282,13 @@ function landBuys(ctx: Ctx, b: Budget, g: Geo) {
   const types = (Object.keys(mix) as UnitType[]).filter((t) => (mix[t] ?? 0) > 0);
   const totalW = types.reduce((n, t) => n + (mix[t] ?? 0), 0);
   // Far from the front, mobility matters more.
+  // Troops that can only reach the war by sea: past what our ships can lift, more is waste.
+  const mine = unitsOf(s, ctx.me);
+  const lift = (mine.filter((u) => u.t === 'transport').length + (b.buy.transport ?? 0)) * 2;
+  const stranded = mine.filter((u) => isLandType(u.t) && u.t !== 'aa' && (g.landFront.get(u.loc) ?? 9) >= 3).length;
+  if (ctx.skill.navalPlanning && stranded > lift * 3 + 6) {
+    for (const [site] of b.slots) if ((g.landFront.get(site) ?? 9) >= 3) b.slots.set(site, 0);
+  }
   const sites = [...b.slots.entries()].filter(([, n]) => n > 0).map(([site]) => site);
   if (!sites.length) return;
   const avgFront = sites.reduce((n, site) => n + Math.min(g.front.get(site) ?? 4, 4), 0) / sites.length;

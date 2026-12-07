@@ -179,6 +179,12 @@ export function keyTerritories(ctx: Ctx, includeAllies: boolean): Map<string, nu
       if (s.factory[t.id] && t.income >= 2) out.set(t.id, ctx.skill.keyGoal * (p === ctx.me ? 1 : 0.85));
     }
   }
+  // Victory cities decide the game: hold our own when the city count matters.
+  if (s.options.victoryMode === 'cities') {
+    for (const t of getMap().territories) {
+      if (t.city && s.owner[t.id] === ctx.me && !out.has(t.id)) out.set(t.id, ctx.skill.keyGoal * 0.85);
+    }
+  }
   for (const k of ctx.doc.holdKey) if (s.owner[k] === ctx.me && !out.has(k)) out.set(k, ctx.skill.keyGoal);
   // The UK must not give up India cheaply (a common weakness of game AIs).
   if (ctx.me === 'uk' && s.owner.india === 'uk') out.set('india', Math.max(out.get('india') ?? 0, ctx.skill.keyGoal + 0.08));

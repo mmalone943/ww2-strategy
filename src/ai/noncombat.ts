@@ -174,6 +174,7 @@ function dropValue(ctx: Ctx, g: Geo, loc: string): number {
 
 function ferry(ctx: Ctx, g: Geo) {
   const s = ctx.state;
+  escortCache.clear();
   const map = getMap();
   for (const tr of unitsOf(s, ctx.me)) {
     if (tr.t !== 'transport' || ctx.used.has(tr.id) || cannotMove(s, tr) || tr.combatMoved) continue;
@@ -200,7 +201,10 @@ function ferry(ctx: Ctx, g: Geo) {
         }
       }
       if (best) {
-        if (best.z !== tr.loc) moveUnits(s, [tr.id], best.z);
+        if (best.z !== tr.loc) {
+          moveEscorts(ctx, tr, best.z);
+          moveUnits(s, [tr.id], best.z);
+        }
         unloadTransport(s, tr.id, best.land);
         ctx.used.add(tr.id);
         continue;
@@ -242,10 +246,42 @@ function cargoOrigins(cargo: Unit[]): string[] {
   return cargo.map((c) => c.cameFrom ?? c.loc).filter((l) => getMap().locations[l]?.kind === 'land');
 }
 
+const ESCORTS = new Set(['battleship', 'cruiser', 'destroyer']);
+
+/** Our surface warships sharing the transport's zone that could sail with it to `z`. */
+function escortsFor(ctx: Ctx, tr: Unit, z: string): Unit[] {
+  if (!ctx.skill.navalPlanning || z === tr.loc) return [];
+  const s = ctx.state;
+  const key = tr.loc;
+  let list = escortCache.get(key);
+  if (!list || list.ver !== s) {
+    list = {
+      ver: s,
+      units: unitsOf(s, ctx.me)
+        .filter((u) => ESCORTS.has(u.t) && u.loc === tr.loc && !cannotMove(s, u) && !u.combatMoved && !ctx.used.has(u.id))
+        .map((u) => ({ u, reach: new Set(destinations(s, [u.id]).keys()) })),
+    };
+    escortCache.set(key, list);
+  }
+  return list.units.filter((e) => e.u.loc === tr.loc && !ctx.used.has(e.u.id) && e.reach.has(z)).map((e) => e.u);
+}
+const escortCache = new Map<string, { ver: object; units: { u: Unit; reach: Set<string> }[] }>();
+
+/** Move the escorts along with the transport (only when they make the stop safer). */
+function moveEscorts(ctx: Ctx, tr: Unit, z: string) {
+  const esc = escortsFor(ctx, tr, z);
+  if (!esc.length) return;
+  const without = transportSafety(ctx, z, tr, []);
+  const withEsc = transportSafety(ctx, z, tr, esc);
+  const left = transportSafety(ctx, tr.loc, tr, []);
+  if (withEsc <= without + 0.5 && left > -6) return;
+  for (const u of esc) if (moveUnits(ctx.state, [u.id], z).ok) ctx.used.add(u.id);
+}
+
 /** Penalty for leaving a transport where enemy ships or aircraft can sink it. */
-function transportSafety(ctx: Ctx, z: string, tr: Unit): number {
+function transportSafety(ctx: Ctx, z: string, tr: Unit, escorts: Unit[] = escortsFor(ctx, tr, z)): number {
   if (!ctx.skill.navalPlanning) return 0;
-  const stack = [...teamAt(ctx.state, z, ctx.me).filter((u) => u.id !== tr.id), tr];
+  const stack = [...teamAt(ctx.state, z, ctx.me).filter((u) => u.id !== tr.id && !escorts.includes(u)), ...escorts, tr];
   const h = holdChance(ctx, z, stack);
   // Losing a transport costs the ship and the next landings it would have made.
   return -(1 - h.hold) * 18;
@@ -259,7 +295,10 @@ function sailToward(ctx: Ctx, tr: Unit, reach: Map<string, string[]>, score: (z:
     const v = score(z) + transportSafety(ctx, z, tr);
     if (v > best.v + 0.01) best = { z, v };
   }
-  if (best.z !== tr.loc) moveUnits(s, [tr.id], best.z);
+  if (best.z !== tr.loc) {
+    moveEscorts(ctx, tr, best.z);
+    moveUnits(s, [tr.id], best.z);
+  }
   ctx.used.add(tr.id);
 }
 
@@ -344,7 +383,8 @@ function defendKeys(ctx: Ctx, g: Geo) {
     const possible = holdChance(ctx, loc, [...here, ...movers, ...air]).hold;
     const isCapital = loc === capitalOf(ctx.me) || (getMap().locations[loc] as { capital?: boolean }).capital;
     // Give up only when it is truly hopeless; never the capital, and the doctrine's key lands only in extremis.
-    const stubborn = ctx.doc.holdKey.includes(loc) || (ctx.me === 'uk' && loc === 'india');
+    const isCity = !!(getMap().locations[loc] as { city?: boolean }).city;
+    const stubborn = isCity || ctx.doc.holdKey.includes(loc) || (ctx.me === 'uk' && loc === 'india');
     if (!isCapital && possible < (stubborn ? 0.08 : 0.2) && !worthStanding(ctx, loc, [...here, ...movers, ...air], stubborn ? 0.45 : 0.6)) continue;
     for (const u of movers) {
       if (h.hold >= goal) break;
