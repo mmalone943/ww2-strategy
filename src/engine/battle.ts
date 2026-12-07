@@ -1,4 +1,4 @@
-import { resolveBattle, type BattleResult, type BattleUnit, type RoundState, type Side } from './combat';
+import { resolveBattle, type BattleResult, type BattleSetup, type BattleUnit, type RoundState, type Side } from './combat';
 import { getMap, isSea } from './map/graph';
 import { cargoOf, airfield, carrierSpace } from './movement';
 import { allied, hostile, isPower, type Power } from './powers';
@@ -156,6 +156,56 @@ function strategicBombing(state: GameState, loc: string, rng: Rng, report: Battl
   state.log.push(`${state.current} bombs ${loc}: ${damage} income destroyed, ${lost} bombers lost`);
 }
 
+export interface BattlePlan {
+  kind: 'land' | 'sea';
+  attackers: Unit[];
+  defenders: Unit[];
+  /** Ships that will bombard in the first round. */
+  bombard: Unit[];
+  /** Bombers flying a strategic bombing raid instead of joining the battle. */
+  raiders: Unit[];
+  canRetreat: boolean;
+  /** Ready for resolveBattle or estimateBattle. */
+  setup: BattleSetup;
+}
+
+/** Who will fight at `loc`, without rolling any dice. */
+export function planBattle(state: GameState, loc: string): BattlePlan {
+  const p = state.current;
+  const sea = isSea(getMap(), loc);
+  const here = unitsAt(state, loc);
+  const attackers = here.filter((u) => u.owner === p && !u.sbr && u.on === undefined);
+  const raiders = here.filter((u) => u.owner === p && u.sbr);
+  const defenders = enemiesAt(state, loc, p).filter((u) => u.on === undefined);
+  const defOwner = mainOwner(defenders);
+  // Ships that have not fought may bombard, one per amphibious land unit.
+  let bombard: Unit[] = [];
+  const amphibious = attackers.filter((u) => u.amphibFrom);
+  if (!sea && amphibious.length > 0 && defenders.length > 0) {
+    const zones = new Set(amphibious.map((u) => u.amphibFrom!));
+    bombard = Object.values(state.units)
+      .filter((u) => u.owner === p && zones.has(u.loc) && BOMBARDERS.has(u.t) && !u.fought)
+      .slice(0, amphibious.filter(isLandUnit).length);
+  }
+  return {
+    kind: sea ? 'sea' : 'land',
+    attackers,
+    defenders,
+    bombard,
+    raiders,
+    canRetreat: amphibious.length === 0,
+    setup: {
+      kind: sea ? 'sea' : 'land',
+      attackers: attackers.map(toBattle),
+      defenders: defenders.map(toBattle),
+      bombard: bombard.map((u) => u.t),
+      lowLuck: state.options.lowLuck,
+      attackerTech: combatMods(state.tech[p]),
+      defenderTech: defOwner ? combatMods(state.tech[defOwner]) : {},
+    },
+  };
+}
+
 /** Fight the battle at `loc` for the current power. Mutates state. */
 export function fightBattle(state: GameState, loc: string, rng: Rng, choices: BattleChoices = {}): BattleReport {
   const p = state.current;
@@ -170,31 +220,14 @@ export function fightBattle(state: GameState, loc: string, rng: Rng, choices: Ba
 
   if (!sea) strategicBombing(state, loc, rng, report);
 
-  const attackers = unitsAt(state, loc).filter((u) => u.owner === p && !u.sbr && u.on === undefined);
-  const defenders = enemiesAt(state, loc, p).filter((u) => u.on === undefined);
-  const defOwner = mainOwner(defenders);
+  const plan = planBattle(state, loc);
+  const { attackers, defenders, bombard } = plan;
 
   if (attackers.length > 0) {
-    // Ships that have not fought may bombard, one per amphibious land unit.
-    let bombard: Unit[] = [];
-    const amphibious = attackers.filter((u) => u.amphibFrom);
-    if (!sea && amphibious.length > 0 && defenders.length > 0) {
-      const zones = new Set(amphibious.map((u) => u.amphibFrom!));
-      bombard = Object.values(state.units)
-        .filter((u) => u.owner === p && zones.has(u.loc) && BOMBARDERS.has(u.t) && !u.fought)
-        .slice(0, amphibious.filter(isLandUnit).length);
-    }
-    const canRetreat = amphibious.length === 0;
     const result = resolveBattle(
       {
-        kind: sea ? 'sea' : 'land',
-        attackers: attackers.map(toBattle),
-        defenders: defenders.map(toBattle),
-        bombard: bombard.map((u) => u.t),
-        lowLuck: state.options.lowLuck,
-        attackerTech: combatMods(state.tech[p]),
-        defenderTech: defOwner ? combatMods(state.tech[defOwner]) : {},
-        shouldRetreat: canRetreat ? choices.shouldRetreat : undefined,
+        ...plan.setup,
+        shouldRetreat: plan.canRetreat ? choices.shouldRetreat : undefined,
         casualtyOrder: choices.casualtyOrder,
         record: choices.record,
       },
