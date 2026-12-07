@@ -28,7 +28,7 @@ export const DEFAULT_OPTIONS: GameOptions = {
   techResearch: false,
   nationalObjectives: false,
   victoryMode: 'cities',
-  axisCitiesToWin: 16,
+  axisCitiesToWin: 17,
   neutralsAttackable: false,
 };
 
