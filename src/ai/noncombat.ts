@@ -32,6 +32,7 @@ import {
   unitsOf,
   type Ctx,
 } from './analysis';
+import { stageCounterOffensive } from './counter';
 import { geo, goalPull, shippable, stagingLands, type Geo } from './position';
 
 /** Non-combat movement: fleets, ferries, defence, advance, then aircraft. */
@@ -42,6 +43,7 @@ export function nonCombatMoves(ctx: Ctx) {
   guardTransports(ctx);
   moveFleets(ctx, g);
   defendKeys(ctx, g);
+  stageCounterOffensive(ctx);
   advance(ctx, g);
   landAircraft(ctx, g);
   rescueAircraft(ctx);

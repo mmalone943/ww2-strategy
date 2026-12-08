@@ -98,6 +98,8 @@ export interface Doctrine {
   europeFirst?: number;
   /** Fly bombing raids on enemy factories when it pays. */
   bombing: number;
+  /** Mass free troops next to the enemy's main army for a combined strike the next turn. */
+  counterOffensive?: boolean;
   /** Short description shown in the setup screen. */
   summary: string;
 }
@@ -135,6 +137,7 @@ export const HISTORICAL: Record<Power, Doctrine> = {
     holdKey: ['leningrad', 'stalingrad'],
     fleetHunting: 0.5,
     bombing: 0,
+    counterOffensive: true,
     summary: 'Masses of infantry, trades space for time, then counter-attacks.',
   },
   japan: {
@@ -176,7 +179,7 @@ export const HISTORICAL: Record<Power, Doctrine> = {
 export function doctrineFor(p: Power, historical: boolean): Doctrine {
   if (historical) return HISTORICAL[p];
   // Without national style the US still has to split its effort; it decides by threat.
-  return { ...NEUTRAL, holdKey: NEUTRAL_KEYS[p], navyShare: p === 'ussr' ? 0 : p === 'germany' ? 0.08 : NEUTRAL.navyShare };
+  return { ...NEUTRAL, holdKey: NEUTRAL_KEYS[p], counterOffensive: p === 'ussr', navyShare: p === 'ussr' ? 0 : p === 'germany' ? 0.08 : NEUTRAL.navyShare };
 }
 
 /** Territories any sensible player of each power protects. */
