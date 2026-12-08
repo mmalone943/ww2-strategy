@@ -8,10 +8,12 @@ import {
   createRng,
   destinations,
   endPhase,
+  enemiesAt,
   estimateBattle,
   fightBattle,
   fitsTransport,
   getMap,
+  hostile,
   income,
   isSea,
   loadTransport,
@@ -92,6 +94,8 @@ export class App {
   private rng: Rng = createRng();
   private map: MapView;
   private undo: GameState[] = [];
+  /** What the computer players did since a human last played, shown when control returns. */
+  private digest: { owners: Record<string, string>; powers: { p: Power; bought: string; battles: number; won: number }[] } | null = null;
   private sel: string | null = null;
   private picks = new Map<UnitType, number>();
   private mode: Mode = { kind: 'none' };
@@ -217,8 +221,24 @@ export class App {
     const p = s.current;
     const phase = s.phase;
     const who = this.session.players[p];
+    if (!this.digest) this.digest = { owners: { ...s.owner }, powers: [] };
+    let entry = this.digest.powers.find((x) => x.p === p && x === this.digest!.powers[this.digest!.powers.length - 1]);
+    if (!entry) this.digest.powers.push((entry = { p, bought: '', battles: 0, won: 0 }));
+    const pending = { ...s.purchased };
     try {
       const step = aiPhase(s, { difficulty: who.difficulty, historical: this.session.historical }, this.rng);
+      if (phase === 'purchase') {
+        // The purchase joins the pool of units to place when the phase ends.
+        const list = (Object.entries(s.purchased) as [UnitType, number][])
+          .map(([t, n]) => [t, n - (pending[t] ?? 0)] as const)
+          .filter(([, n]) => n > 0)
+          .map(([t, n]) => `${n} ${UNIT_LABEL[t]}`);
+        entry.bought = list.length ? list.join(', ') : 'nothing';
+      }
+      if (phase === 'combat') {
+        entry.battles += step.battles.filter((b) => b.result).length;
+        entry.won += step.battles.filter((b) => b.result && (b.captured || b.result.winner === 'attacker')).length;
+      }
       for (const n of step.notes) s.log.push(`${POWER_NAME[p]}: ${n}`);
       for (const e of step.events) if (e.kind === 'aircraftLost' || e.kind === 'victory') this.toast(e.text);
       if (phase === 'combat' && step.battles.length) {
@@ -232,8 +252,44 @@ export class App {
     }
     this.undo = [];
     this.clearSelection(false);
-    if (s.current !== p && !this.isAi()) this.toast(`${POWER_NAME[s.current]}'s turn`);
+    if (s.current !== p && !this.isAi()) {
+      this.toast(`${POWER_NAME[s.current]}'s turn`);
+      if (!s.winner) this.showDigest();
+    }
     this.refresh();
+  }
+
+  /** Summary of the computer players' turns since a human last played. */
+  private showDigest() {
+    const d = this.digest;
+    this.digest = null;
+    if (!d || !d.powers.length) return;
+    const s = this.state;
+    const map = getMap();
+    const humans = new Set(TURN_ORDER.filter((p) => !this.isAi(p)));
+    const changed = map.territories.filter((t) => d.owners[t.id] !== s.owner[t.id]);
+    let html = `<div class="dialog digest"><h2>While you waited</h2>`;
+    for (const e of d.powers) {
+      const took = changed.filter((t) => s.owner[t.id] === e.p);
+      html += `<section><h3><span class="chip own-${e.p}">${POWER_NAME[e.p]}</span></h3><ul>`;
+      if (e.bought) html += `<li>Bought ${esc(e.bought)}</li>`;
+      if (e.battles) html += `<li>Fought ${e.battles} battle${e.battles > 1 ? 's' : ''}, won ${e.won}</li>`;
+      if (took.length) {
+        const names = took.map((t) => {
+          const from = d.owners[t.id];
+          const yours = humans.has(from as Power);
+          const liberated = from !== 'neutral' && TEAM[from as Power] === TEAM[e.p];
+          return `<span class="${yours ? 'lost' : ''}">${esc(t.name)}${liberated ? ' (liberated)' : yours ? ` (from ${POWER_NAME[from as Power]})` : ''}</span>`;
+        });
+        html += `<li>Took ${names.join(', ')}</li>`;
+      }
+      if (!e.bought && !e.battles && !took.length) html += `<li class="dim">No changes</li>`;
+      html += `</ul></section>`;
+    }
+    const lost = changed.filter((t) => humans.has(d.owners[t.id] as Power) && !humans.has(s.owner[t.id] as Power));
+    if (lost.length) html += `<p class="warn">You lost ${lost.length} territor${lost.length > 1 ? 'ies' : 'y'}: ${lost.map((t) => esc(t.name)).join(', ')}.</p>`;
+    html += `<div class="row end"><button class="primary" data-a="close">Continue</button></div></div>`;
+    this.openModal(html);
   }
 
   private aiPanel(): string {
@@ -428,6 +484,57 @@ export class App {
   }
 
   private movePanel(): string {
+    const planned = this.state.phase === 'combatMove' ? this.plannedAttacks() : '';
+    return this.movePanelBody() + planned;
+  }
+
+  /** Win chance and expected losses if the battle at `loc` were fought in state `s` now. */
+  private battleOdds(s: GameState, loc: string): { text: string; cls: string } | null {
+    const plan = planBattle(s, loc);
+    if (!plan.attackers.length && !plan.raiders.length) return null;
+    if (!plan.defenders.length) return { text: plan.raiders.length && !plan.attackers.length ? 'bombing raid' : 'unopposed', cls: 'good' };
+    if (!plan.attackers.length) return { text: 'bombing raid', cls: 'fair' };
+    const est = estimateBattle(plan.setup, 400);
+    const win = plan.kind === 'land' ? est.capture || est.attackerWin : est.attackerWin;
+    const cls = win >= 0.75 ? 'good' : win >= 0.45 ? 'fair' : 'poor';
+    const what = plan.kind === 'land' && est.capture ? 'take it' : 'win';
+    return { text: `${Math.round(win * 100)}% ${what} · lose ~${Math.round(est.attackerLoss)}, destroy ~${Math.round(est.defenderLoss)} PU`, cls };
+  }
+
+  /** Odds at each enemy target the picked units can reach, counting units already sent there. */
+  private attackPreview(dests: Map<string, Map<string, string[]>>): string {
+    const s = this.state;
+    const map = getMap();
+    const targets = [...dests.keys()].filter(
+      (d) => enemiesAt(s, d, s.current).some((u) => u.on === undefined) || (!isSea(map, d) && hostile(s.owner[d], s.current)),
+    );
+    if (!targets.length) return '';
+    const rows: string[] = [];
+    for (const d of targets.slice(0, 12)) {
+      const trial = cloneState(s);
+      let ok = true;
+      for (const key of dests.get(d)!.keys()) if (!moveUnits(trial, key.split(',').map(Number), d).ok) ok = false;
+      const o = ok ? this.battleOdds(trial, d) : null;
+      if (o) rows.push(`<li><span>${esc(map.locations[d].name)}</span><span class="odds-${o.cls}">${o.text}</span></li>`);
+    }
+    if (!rows.length) return '';
+    return `<section class="preview"><h3>If they attack</h3><ul class="oddslist">${rows.join('')}</ul>
+      <p class="dim">Estimates include units you have already sent there.</p></section>`;
+  }
+
+  /** Attacks already set up this turn, with their odds. */
+  private plannedAttacks(): string {
+    const s = this.state;
+    const rows: string[] = [];
+    for (const loc of battlesToFight(s)) {
+      const o = this.battleOdds(s, loc);
+      if (o) rows.push(`<li><button data-a="selloc" data-loc="${loc}">${esc(getMap().locations[loc].name)}</button><span class="odds-${o.cls}">${o.text}</span></li>`);
+    }
+    if (!rows.length) return '';
+    return `<section class="preview"><h3>Planned attacks</h3><ul class="oddslist">${rows.join('')}</ul></section>`;
+  }
+
+  private movePanelBody(): string {
     const s = this.state;
     if (!this.sel) return `<p class="hint">Click a territory or sea zone with your units.</p>`;
     let html = '';
@@ -451,6 +558,7 @@ export class App {
       if (picked.length) {
         const dests = this.destinationsFor(picked);
         html += `<p class="hint">${dests.size ? `Click a highlighted ${s.phase === 'combatMove' ? 'target' : 'destination'} (${dests.size} possible).` : 'These units have nowhere they can go together. Try a smaller selection.'}</p>`;
+        if (s.phase === 'combatMove') html += this.attackPreview(dests);
       }
     }
     // Transports in a sea zone.
@@ -827,6 +935,11 @@ export class App {
         break;
       case 'battle':
         return this.openBattle(btn.dataset.loc!);
+      case 'selloc':
+        this.sel = btn.dataset.loc!;
+        this.picks.clear();
+        this.mode = { kind: 'none' };
+        break;
       case 'autoall':
         return this.autoResolveAll();
       case 'fight':

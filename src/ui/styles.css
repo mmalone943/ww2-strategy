@@ -192,3 +192,20 @@ textarea { width: 100%; font: 12px ui-monospace, monospace; }
 /* Doctrine line under each nation in the setup table */
 table.players tr.doctrine td { padding-top: 0; padding-bottom: 6px; font-size: 12px; line-height: 1.3; }
 table.players tr.doctrine[hidden] { display: none; }
+
+/* Odds before attacking */
+.preview h3 { margin: 10px 0 4px; font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: #6f6550; }
+ul.oddslist { list-style: none; padding: 0; margin: 0 0 6px; }
+ul.oddslist li { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 3px 0; border-bottom: 1px dotted #cbbd99; font-size: 13px; }
+ul.oddslist li button { padding: 1px 6px; }
+ul.oddslist li > span:last-child { text-align: right; font-size: 12px; }
+.odds-good { color: #3f6e24; font-weight: 600; }
+.odds-fair { color: #8a6412; font-weight: 600; }
+.odds-poor { color: #9c3b2b; font-weight: 600; }
+
+/* Summary of the computer's turns */
+.dialog.digest { max-width: 520px; }
+.dialog.digest section h3 { margin: 10px 0 2px; }
+.dialog.digest ul { margin: 2px 0 6px; padding-left: 20px; }
+.dialog.digest .lost { color: #9c3b2b; font-weight: 600; }
+.dialog .warn { background: #f6e0d6; border-left: 3px solid #9c3b2b; padding: 6px 8px; }
