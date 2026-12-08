@@ -386,7 +386,8 @@ function landBuys(ctx: Ctx, b: Budget, g: Geo) {
   const mine = unitsOf(s, ctx.me);
   const lift = (mine.filter((u) => u.t === 'transport').length + (b.buy.transport ?? 0)) * 2;
   const stranded = mine.filter((u) => isLandType(u.t) && u.t !== 'aa' && shippable(ctx, g, u.loc)).length;
-  if (ctx.skill.navalPlanning && stranded > lift * 3 + 6) {
+  // Only for powers that ship their armies: the others march to the front, however far back they start.
+  if (ctx.skill.navalPlanning && g.bySea && stranded > lift * 3 + 6) {
     b.parked = new Map();
     for (const [site, n] of b.slots) if ((g.landFront.get(site) ?? 9) >= 3) (b.parked.set(site, n), b.slots.set(site, 0));
     // Endgame: aircraft need no ships. Spend what troops cannot use on bombers and fighters
