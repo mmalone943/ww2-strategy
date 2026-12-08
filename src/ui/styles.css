@@ -209,3 +209,11 @@ ul.oddslist li > span:last-child { text-align: right; font-size: 12px; }
 .dialog.digest ul { margin: 2px 0 6px; padding-left: 20px; }
 .dialog.digest .lost { color: #9c3b2b; font-weight: 600; }
 .dialog .warn { background: #f6e0d6; border-left: 3px solid #9c3b2b; padding: 6px 8px; }
+
+/* Odds in the map tooltip */
+.tooltip .ttodds { margin-top: 5px; padding-top: 5px; border-top: 1px solid #cbbd99; }
+.tooltip .ttbar { height: 7px; background: #d9cba6; border-radius: 4px; overflow: hidden; margin: 3px 0; }
+.tooltip .ttbar span { display: block; height: 100%; }
+.odds-bg-good { background: #5d8a3a; }
+.odds-bg-fair { background: #c49a2c; }
+.odds-bg-poor { background: #9c3b2b; }

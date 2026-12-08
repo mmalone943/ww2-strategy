@@ -94,6 +94,8 @@ export class App {
   private rng: Rng = createRng();
   private map: MapView;
   private undo: GameState[] = [];
+  /** Battle odds already worked out for the current position (hover and side panel). */
+  private oddsCache = new Map<string, { text: string; cls: string; win: number } | null>();
   /** What the computer players did since a human last played, shown when control returns. */
   private digest: { owners: Record<string, string>; powers: { p: Power; bought: string; battles: number; won: number }[] } | null = null;
   private sel: string | null = null;
@@ -182,6 +184,7 @@ export class App {
   }
 
   private refresh() {
+    this.oddsCache.clear();
     this.map.update(this.state);
     this.updateHighlights();
     this.renderTop();
@@ -489,16 +492,16 @@ export class App {
   }
 
   /** Win chance and expected losses if the battle at `loc` were fought in state `s` now. */
-  private battleOdds(s: GameState, loc: string): { text: string; cls: string } | null {
+  private battleOdds(s: GameState, loc: string): { text: string; cls: string; win: number } | null {
     const plan = planBattle(s, loc);
     if (!plan.attackers.length && !plan.raiders.length) return null;
-    if (!plan.defenders.length) return { text: plan.raiders.length && !plan.attackers.length ? 'bombing raid' : 'unopposed', cls: 'good' };
-    if (!plan.attackers.length) return { text: 'bombing raid', cls: 'fair' };
+    if (!plan.defenders.length) return { text: plan.raiders.length && !plan.attackers.length ? 'bombing raid' : 'unopposed', cls: 'good', win: 1 };
+    if (!plan.attackers.length) return { text: 'bombing raid', cls: 'fair', win: -1 };
     const est = estimateBattle(plan.setup, 400);
     const win = plan.kind === 'land' ? est.capture || est.attackerWin : est.attackerWin;
     const cls = win >= 0.75 ? 'good' : win >= 0.45 ? 'fair' : 'poor';
     const what = plan.kind === 'land' && est.capture ? 'take it' : 'win';
-    return { text: `${Math.round(win * 100)}% ${what} · lose ~${Math.round(est.attackerLoss)}, destroy ~${Math.round(est.defenderLoss)} PU`, cls };
+    return { text: `${Math.round(win * 100)}% ${what} · lose ~${Math.round(est.attackerLoss)}, destroy ~${Math.round(est.defenderLoss)} PU`, cls, win };
   }
 
   /** Odds at each enemy target the picked units can reach, counting units already sent there. */
@@ -511,10 +514,7 @@ export class App {
     if (!targets.length) return '';
     const rows: string[] = [];
     for (const d of targets.slice(0, 12)) {
-      const trial = cloneState(s);
-      let ok = true;
-      for (const key of dests.get(d)!.keys()) if (!moveUnits(trial, key.split(',').map(Number), d).ok) ok = false;
-      const o = ok ? this.battleOdds(trial, d) : null;
+      const o = this.oddsIfMoved(dests, d);
       if (o) rows.push(`<li><span>${esc(map.locations[d].name)}</span><span class="odds-${o.cls}">${o.text}</span></li>`);
     }
     if (!rows.length) return '';
@@ -522,12 +522,58 @@ export class App {
       <p class="dim">Estimates include units you have already sent there.</p></section>`;
   }
 
+  /** Is `d` an enemy target (enemy units, or enemy land) for the power to move? */
+  private isTarget(d: string): boolean {
+    const s = this.state;
+    return enemiesAt(s, d, s.current).some((u) => u.on === undefined) || (!isSea(getMap(), d) && hostile(s.owner[d], s.current));
+  }
+
+  /** Odds at `d` if the picked units moved there now (cached until the position changes). */
+  private oddsIfMoved(dests: Map<string, Map<string, string[]>>, d: string) {
+    const key = `move|${this.sel}|${[...this.picks].join(',')}|${d}`;
+    if (this.oddsCache.has(key)) return this.oddsCache.get(key)!;
+    const trial = cloneState(this.state);
+    let ok = true;
+    for (const k of dests.get(d)?.keys() ?? []) if (!moveUnits(trial, k.split(',').map(Number), d).ok) ok = false;
+    const o = ok && dests.has(d) ? this.battleOdds(trial, d) : null;
+    this.oddsCache.set(key, o);
+    return o;
+  }
+
+  /** Odds of a battle already set up at `loc` (cached until the position changes). */
+  private oddsHere(loc: string) {
+    const key = `here|${loc}`;
+    if (!this.oddsCache.has(key)) this.oddsCache.set(key, this.battleOdds(this.state, loc));
+    return this.oddsCache.get(key)!;
+  }
+
+  /** Odds to show when hovering `id`, if any. */
+  private hoverOdds(id: string): { label: string; o: { text: string; cls: string; win: number } } | null {
+    const s = this.state;
+    if (!s || s.winner || this.isAi() || !this.modal.hidden) return null;
+    if (s.phase === 'combatMove' && this.mode.kind === 'none') {
+      const picked = this.pickedUnits();
+      if (picked.length && id !== this.sel && this.isTarget(id)) {
+        const dests = this.destinationsFor(picked);
+        if (dests.has(id)) {
+          const o = this.oddsIfMoved(dests, id);
+          if (o) return { label: `If these ${picked.length} unit${picked.length > 1 ? 's' : ''} attack`, o };
+        }
+      }
+    }
+    if ((s.phase === 'combatMove' || s.phase === 'combat') && battlesToFight(s).includes(id)) {
+      const o = this.oddsHere(id);
+      if (o) return { label: s.phase === 'combat' ? 'Battle to fight' : 'Planned attack', o };
+    }
+    return null;
+  }
+
   /** Attacks already set up this turn, with their odds. */
   private plannedAttacks(): string {
     const s = this.state;
     const rows: string[] = [];
     for (const loc of battlesToFight(s)) {
-      const o = this.battleOdds(s, loc);
+      const o = this.oddsHere(loc);
       if (o) rows.push(`<li><button data-a="selloc" data-loc="${loc}">${esc(getMap().locations[loc].name)}</button><span class="odds-${o.cls}">${o.text}</span></li>`);
     }
     if (!rows.length) return '';
@@ -826,10 +872,22 @@ export class App {
     }
     const n = unitsAt(s, id).length;
     if (n) text += `<br>${n} unit${n > 1 ? 's' : ''}`;
+    const odds = this.hoverOdds(id);
+    if (odds) {
+      const pct = Math.round(Math.max(0, odds.o.win) * 100);
+      text += `<div class="ttodds"><div class="dim">${odds.label}</div>`;
+      if (odds.o.win >= 0) text += `<div class="ttbar"><span class="odds-bg-${odds.o.cls}" style="width:${pct}%"></span></div>`;
+      text += `<div class="odds-${odds.o.cls}">${esc(odds.o.text)}</div></div>`;
+    }
     tt.innerHTML = text;
     tt.style.display = 'block';
-    tt.style.left = `${ev.clientX + 14}px`;
-    tt.style.top = `${ev.clientY + 14}px`;
+    // Keep it on screen: flip to the other side of the pointer near the right or bottom edge.
+    const w = tt.offsetWidth;
+    const h = tt.offsetHeight;
+    const x = ev.clientX + 14 + w > window.innerWidth - 4 ? ev.clientX - 14 - w : ev.clientX + 14;
+    const y = ev.clientY + 14 + h > window.innerHeight - 4 ? ev.clientY - 14 - h : ev.clientY + 14;
+    tt.style.left = `${Math.max(4, x)}px`;
+    tt.style.top = `${Math.max(4, y)}px`;
   }
 
   // -------------------------------------------------------------------------
