@@ -391,6 +391,20 @@ function landBuys(ctx: Ctx, b: Budget, g: Geo) {
     for (const [site, n] of b.slots) if ((g.landFront.get(site) ?? 9) >= 3) (b.parked.set(site, n), b.slots.set(site, 0));
     // Endgame: aircraft need no ships. Spend what troops cannot use on bombers and fighters
     // at the parked factories nearest the last enemy capital.
+    // Western Allies whose troops pile up at home with no way across: aircraft can still reach the war.
+    const airInstead = !ctx.endgame && AMPHIBIOUS[ctx.me] && ctx.me !== 'japan';
+    if (airInstead) {
+      for (const site of [...b.parked.keys()].sort((x, y) => (b.parked!.get(y) ?? 0) - (b.parked!.get(x) ?? 0))) {
+        while ((b.parked.get(site) ?? 0) > 0 && b.cash >= 10) {
+          const t: UnitType = (b.buy.bomber ?? 0) * 2 < (b.buy.fighter ?? 0) && b.cash >= 12 ? 'bomber' : 'fighter';
+          b.slots.set(site, 1);
+          if (!add(ctx, b, t, site)) break;
+          b.parked.set(site, b.parked.get(site)! - 1);
+        }
+        b.slots.set(site, 0);
+      }
+      if ((b.buy.fighter ?? 0) + (b.buy.bomber ?? 0)) ctx.notes.push('Buying aircraft: troops at home cannot be shipped');
+    }
     if (ctx.endgame && (globalThis as { AIR_SURPLUS?: boolean }).AIR_SURPLUS !== false && !AMPHIBIOUS[ctx.me]) {
       const near = [...b.parked.keys()].sort((x, y) => airDist(x, ctx.endgame!) - airDist(y, ctx.endgame!));
       for (const site of near) {
