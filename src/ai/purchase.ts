@@ -1,6 +1,6 @@
 import { getMap, isSea, type Territory } from '../engine/map/graph';
 import { hostile } from '../engine/powers';
-import { blockingShips, capitalOf, income } from '../engine/state';
+import { blockingShips, capitalOf, income, type GameState } from '../engine/state';
 import { placementSites, placeUnit, setPurchase, unitCost, type Purchase } from '../engine/turn';
 import { UNITS, type UnitType } from '../engine/units';
 import {
@@ -98,7 +98,11 @@ export function purchase(ctx: Ctx) {
   endgameLift(ctx, b, g);
   const err = setPurchase(s, b.buy);
   if (err) setPurchase(s, {});
+  else intents.set(s, { key: `${ctx.me}:${s.round}`, intent: b.intent });
 }
+
+/** Where this turn's purchases were meant to go, for placement later in the turn. */
+const intents = new WeakMap<GameState, { key: string; intent: { t: UnitType; site: string }[] }>();
 
 // ---------------------------------------------------------------------------
 
@@ -473,6 +477,15 @@ export function placement(ctx: Ctx) {
   if (s.purchased.factory) {
     const site = factorySite(ctx, g) ?? map.territories.find((t) => s.owner[t.id] === ctx.me && s.ownerAtTurnStart[t.id] === ctx.me && !s.factory[t.id] && t.income >= 1)?.id;
     while (s.purchased.factory && site && !placeUnit(s, 'factory', site));
+  }
+  // Land and air units go where they were bought for (a garrison, the front), as far as slots allow.
+  const meant = intents.get(s);
+  if (meant?.key === `${ctx.me}:${s.round}`) {
+    for (const i of meant.intent) {
+      if (isSeaType(i.t) || i.t === 'factory' || !s.purchased[i.t]) continue;
+      if (s.owner[i.site] !== ctx.me || !placementSites(s).get(i.site)) continue;
+      placeUnit(s, i.t, i.site);
+    }
   }
   // Ships: next to the yard nearest the enemy coast, joining our fleet.
   for (const t of Object.keys(s.purchased) as UnitType[]) {
