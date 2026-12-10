@@ -238,6 +238,9 @@ function ferry(ctx: Ctx, g: Geo) {
         const coast = (map.locations[z] as { coast: string[] }).coast;
         const safe = transportSafety(ctx, z, tr);
         for (const c of coast) {
+          // Not onto another coast the troops would only have to be shipped from again
+          // (an island base such as Britain is fine: it is where invasions sail from).
+          if (reshipCoast(ctx, g, c)) continue;
           const v = dropValue(ctx, g, c) + safe;
           if (v > originV + 1 && (!best || v > best.v)) best = { z, land: c, v };
         }
@@ -346,6 +349,13 @@ function minSea(z: string, set: Set<string>) {
   let d = 9;
   for (const x of set) d = Math.min(d, seaDist(z, x));
   return d;
+}
+
+function reshipCoast(ctx: Ctx, g: Geo, loc: string): boolean {
+  const t = getMap().locations[loc] as { land: string[] };
+  if (!t.land.length && ctx.state.factory[loc]) return false;
+  if (stagingLands(ctx).has(loc)) return false;
+  return (g.landFront.get(loc) ?? 9) >= 3;
 }
 
 function cargoOrigins(cargo: Unit[]): string[] {
