@@ -144,7 +144,14 @@ function counterCost(ctx: Ctx, loc: string, kind: 'land' | 'sea', survivors: Uni
   if (!survivors.length) return { net: 0, hold: 0 };
   let worst = { net: 0, hold: 1 };
   for (const e of ctx.enemies) {
-    const threat = threatFrom(ctx, loc, e, { exclude: killed });
+    let exclude = killed;
+    // A capital's garrison cannot sally out while our troops stand next to the capital.
+    const cap = capitalOf(e);
+    if (kind === 'land' && ctx.state.owner[cap] === e && landDist(ctx.state, loc, cap) <= 1) {
+      exclude = new Set(killed);
+      for (const u of Object.values(ctx.state.units)) if (u.loc === cap && u.owner === e && isLandType(u.t)) exclude.add(u.id);
+    }
+    const threat = threatFrom(ctx, loc, e, { exclude });
     if (!threat.length) continue;
     if (kind === 'land' && !threat.some((u) => isLandType(u.t))) continue;
     const o = odds(ctx, kind, threat, survivors, e, ctx.me);
