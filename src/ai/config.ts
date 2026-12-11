@@ -1,4 +1,4 @@
-import type { Power } from '../engine/powers';
+import { TEAM, type Power } from '../engine/powers';
 import type { UnitType } from '../engine/units';
 
 export type Difficulty = 'low' | 'medium' | 'high';
@@ -100,6 +100,11 @@ export interface Doctrine {
   bombing: number;
   /** Mass free troops next to the enemy's main army for a combined strike the next turn. */
   counterOffensive?: boolean;
+  /**
+   * How much an enemy counter-attack on a captured territory weighs when choosing attacks
+   * (0 = ignore it). The Axis must strike before Allied production takes over; the Allies can wait.
+   */
+  counterWeight?: number;
   /** Short description shown in the setup screen. */
   summary: string;
 }
@@ -177,9 +182,10 @@ export const HISTORICAL: Record<Power, Doctrine> = {
 };
 
 export function doctrineFor(p: Power, historical: boolean): Doctrine {
-  if (historical) return HISTORICAL[p];
+  const counterWeight = TEAM[p] === 'axis' ? 0 : 0.15;
+  if (historical) return { ...HISTORICAL[p], counterWeight };
   // Without national style the US still has to split its effort; it decides by threat.
-  return { ...NEUTRAL, holdKey: NEUTRAL_KEYS[p], counterOffensive: p === 'ussr', navyShare: p === 'ussr' ? 0 : p === 'germany' ? 0.08 : NEUTRAL.navyShare };
+  return { ...NEUTRAL, holdKey: NEUTRAL_KEYS[p], counterOffensive: p === 'ussr', counterWeight, navyShare: p === 'ussr' ? 0 : p === 'germany' ? 0.08 : NEUTRAL.navyShare };
 }
 
 /** Territories any sensible player of each power protects. */

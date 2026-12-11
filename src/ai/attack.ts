@@ -231,7 +231,8 @@ function scorePlan(ctx: Ctx, target: string, kind: 'land' | 'sea', o: Odds, atta
   if (kind === 'land') {
     const value = territoryValue(ctx, target) * noise(ctx);
     let counter = { net: 0, hold: 0.7 };
-    if (ctx.skill.counterAttacks) {
+    const weight = ctx.doc.counterWeight ?? 0.15;
+    if (ctx.skill.counterAttacks && weight > 0) {
       const surv = [
         ...expectedSurvivors(o, isLandType),
         ...teamAt(s, target, ctx.me).filter((u) => !killed.has(u.id)),
@@ -240,10 +241,10 @@ function scorePlan(ctx: Ctx, target: string, kind: 'land' | 'sea', o: Odds, atta
       counter = counterCost(ctx, target, 'land', surv, killed, territoryValue(ctx, target, false));
     }
     // A territory we are likely to lose again is worth one turn of income, not its full value.
-    const keepFactor = 0.3 + 0.7 * counter.hold;
+    const keepFactor = 0.5 + 0.5 * counter.hold;
     if ((globalThis as { AIDEBUG?: number }).AIDEBUG === 2)
       console.log(`    ${target} value ${value.toFixed(1)} counter net ${counter.net.toFixed(1)} hold ${counter.hold.toFixed(2)} cap ${o.capture.toFixed(2)} dL ${o.defenderLoss.toFixed(1)} aL ${o.attackerLoss.toFixed(1)} n=${attackers.length}`);
-    return o.capture * (value * keepFactor - counter.net * 0.5) + o.defenderLoss * 1.1 * ctx.attrition - o.attackerLoss;
+    return o.capture * (value * keepFactor - counter.net * weight) + o.defenderLoss * 1.1 * ctx.attrition - o.attackerLoss;
   }
   const fleetValue = o.defenderLoss * ctx.doc.fleetHunting * ctx.attrition;
   let risk = 0;
