@@ -464,8 +464,11 @@ function landAttacks(ctx: Ctx, reserved: Set<number>) {
       }
     }
     if (ctx.skill.amphibious) {
+      // Coasts only our transports could reach this turn (others would crowd out real targets).
+      const fleet = unitsOf(s, ctx.me).filter((u) => u.t === 'transport' && !ctx.used.has(u.id) && u.moveLeft > 0);
       for (const t of map.territories) {
         if (!hostile(s.owner[t.id], ctx.me) || targets.has(t.id) || targeted.has(t.id) || !t.seas.length) continue;
+        if (!fleet.some((tr) => t.seas.some((z) => seaDist(tr.loc, z) <= tr.moveLeft))) continue;
         targets.set(t.id, []);
       }
     }
