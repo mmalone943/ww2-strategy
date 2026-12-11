@@ -1200,7 +1200,7 @@ export class App {
       <label class="row"><input type="checkbox" id="o-no"> National objectives (bonus income)</label>
       <label class="row"><input type="checkbox" id="o-neu"> Neutral nations can be attacked</label>
       <div class="row"><span>Axis victory:</span>
-        <label><input type="radio" name="vmode" value="cities" checked> hold <input type="number" id="o-cities" value="16" min="10" max="22"> of 22 victory cities</label>
+        <label><input type="radio" name="vmode" value="cities" checked> hold <input type="number" id="o-cities" value="17" min="10" max="22"> of 22 victory cities</label>
         <label><input type="radio" name="vmode" value="capitals"> take Moscow, London and Washington</label></div>
       <p class="dim">The Allies win by capturing Berlin and Tokyo.</p>
       <div class="row end">
@@ -1229,7 +1229,7 @@ export class App {
         nationalObjectives: q<HTMLInputElement>('#o-no').checked,
         neutralsAttackable: q<HTMLInputElement>('#o-neu').checked,
         victoryMode: vmode,
-        axisCitiesToWin: Math.min(22, Math.max(10, Number(q<HTMLInputElement>('#o-cities').value) || 16)),
+        axisCitiesToWin: Math.min(22, Math.max(10, Number(q<HTMLInputElement>('#o-cities').value) || 17)),
       },
     );
   }
