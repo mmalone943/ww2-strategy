@@ -55,8 +55,8 @@ export const SKILL: Record<Difficulty, Skill> = {
     amphibious: true,
     alliance: 'capitals',
     navalPlanning: true,
-    noise: 0.1,
-    breadth: 14,
+    noise: 0.25,
+    breadth: 8,
     factories: true,
   },
   high: {
