@@ -391,7 +391,10 @@ function landBuys(ctx: Ctx, b: Budget, g: Geo) {
   const lift = (mine.filter((u) => u.t === 'transport').length + (b.buy.transport ?? 0)) * 2;
   const stranded = mine.filter((u) => isLandType(u.t) && u.t !== 'aa' && shippable(ctx, g, u.loc)).length;
   // Only for powers that ship their armies: the others march to the front, however far back they start.
-  if (ctx.skill.navalPlanning && g.bySea && stranded > lift * 3 + 6) {
+  // The Western Allies start with armies at home and few ships, so they stop as soon as one full
+  // load is waiting; Japan's troops cross short waters and make several trips.
+  const waitingMax = ctx.me === 'japan' ? lift * 3 + 6 : lift + 4;
+  if (ctx.skill.navalPlanning && g.bySea && stranded > waitingMax) {
     b.parked = new Map();
     for (const [site, n] of b.slots) if ((g.landFront.get(site) ?? 9) >= 3) (b.parked.set(site, n), b.slots.set(site, 0));
     // Endgame: aircraft need no ships. Spend what troops cannot use on bombers and fighters

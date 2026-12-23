@@ -40,4 +40,21 @@ describe('AI players', () => {
     expect(strong.win).toBeGreaterThan(0.95);
     expect(weak.win).toBeLessThan(0.05);
   });
+
+  it('stops the US training troops at home that no ship can carry', () => {
+    const s = newGame({ seed: 3 });
+    const rng = createRng(3);
+    // Middling pile-up: 14 extra infantry waiting at home, a handful of transports.
+    let id = Math.max(...Object.keys(s.units).map(Number)) + 1;
+    const model = Object.values(s.units).find((u) => u.owner === 'usa' && u.t === 'infantry' && u.loc === 'eastern_usa')
+      ?? Object.values(s.units).find((u) => u.owner === 'usa' && u.t === 'infantry')!;
+    for (let i = 0; i < 14; i++, id++) s.units[id] = { ...model, id, loc: 'eastern_usa' };
+    s.current = 'usa';
+    s.phase = 'purchase';
+    aiPhase(s, { difficulty: 'high', historical: true }, rng);
+    const troops = (s.purchased.infantry ?? 0) + (s.purchased.artillery ?? 0) + (s.purchased.tank ?? 0);
+    const other = Object.values(s.purchased).reduce((n, x) => n + (x ?? 0), 0) - troops;
+    expect(troops).toBeLessThanOrEqual(2);
+    expect(other).toBeGreaterThan(0);
+  });
 });
